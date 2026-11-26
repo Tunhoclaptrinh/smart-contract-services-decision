@@ -1,0 +1,11 @@
+# Shared parts (auth, errors, envelope, CI, image) follow the parent repository's conventions and need
+# the team lead's review. Business paths have no fixed owner: the service owner reviews them.
+*                       @Tunhoclaptrinh
+/engine/
+/app/routers/
+/app/domain/
+/migrations/
+/tests/
+/service/
+/README.md
+/pyproject.toml

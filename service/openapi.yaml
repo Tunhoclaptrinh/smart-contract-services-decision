@@ -1,0 +1,24 @@
+openapi: 3.1.0
+info:
+  title: decision
+  version: 0.1.0
+  description: >
+    Decision service. Template routes only; TV5 adds /evaluations, /decisions, /rule-sets (see
+    service/SERVICE.md). Success bodies are { success: true, data, requestId }; errors are RFC 9457
+    application/problem+json with a business code.
+servers:
+  - url: http://127.0.0.1:3000/api/v1
+    description: through the gateway
+security:
+  - bearer: []
+paths:
+  /health:
+    get:
+      summary: Readiness, database included
+      security: []
+      responses:
+        "200": { description: "`{ status: ok, service, storage, storageLatencyMs, uptimeSeconds }`" }
+        "503": { description: STORAGE_UNAVAILABLE }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer, bearerFormat: JWT }
