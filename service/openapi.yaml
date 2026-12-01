@@ -1,16 +1,34 @@
 openapi: 3.1.0
 info:
   title: decision
-  version: 0.1.0
+  version: 0.2.0
   description: >
-    Decision service. Template routes only; TV5 adds /evaluations, /decisions, /rule-sets (see
-    service/SERVICE.md). Success bodies are { success: true, data, requestId }; errors are RFC 9457
-    application/problem+json with a business code.
+    Decision service (TV5). Evaluates one milestone from its fact bundle against one published,
+    versioned rule set and returns the decision (RELEASE, HOLD, PENALTY, REJECT), the amounts and
+    the rule trace (BR-B01, B02, B04, B06, B07; PHAN_TICH_THIET_KE.md §4, §6, §7). The engine is a
+    pure function: it reads no database and calls no service, so the same facts, rule-set version,
+    policy and engine build give the same decision (§ "Reproducibility" of each schema).
+
+
+    **Status: DRAFT for review by TV4** (the consumer of `POST /evaluations`, NHIEM_VU.md §3). Fields
+    marked `x-pending` wait for a decision: `D4` (penalty rounding, DINH_VI_SAN_PHAM.md §7),
+    `TV4` (source of a fact in the execution service), `LEAD` (team lead). Only `/health` and
+    `/evaluations` are described here; `/decisions` and `/rule-sets` come in later revisions.
+
+
+    Conventions shared with the other services: success bodies are `{ success: true, data,
+    requestId }`; errors are RFC 9457 `application/problem+json` with a business `code`; money is a
+    string of whole VND (D3, ADR 007, `contract-package.v1.json`), never a float; field names follow
+    the signed contract package where the same fact exists there.
 servers:
   - url: http://127.0.0.1:3000/api/v1
     description: through the gateway
+  - url: http://127.0.0.1:3006/api/v1
+    description: decision directly (development)
 security:
   - bearer: []
+tags:
+  - name: evaluations
 paths:
   /health:
     get:
@@ -18,7 +36,721 @@ paths:
       security: []
       responses:
         "200": { description: "`{ status: ok, service, storage, storageLatencyMs, uptimeSeconds }`" }
-        "503": { description: STORAGE_UNAVAILABLE }
+        "503": { description: "STORAGE_UNAVAILABLE" }
+
+  /evaluations:
+    post:
+      tags: [evaluations]
+      operationId: evaluateMilestone
+      summary: Evaluate one milestone from its fact bundle
+      description: >
+        Called by execution after each action on a milestone (evidence, approval, rejection,
+        dispute, exception decision), with a 2 s timeout (PHAN_TICH_THIET_KE.md §7); execution keeps
+        the milestone `PENDING_EVALUATION` when decision does not answer (S3). Also called by a
+        reviewer for a dry run.
+
+
+        The bundle carries every fact the engine reads, so decision never calls back into
+        execution (§3, "decision không gọi ngược execution"). Rules are not sent: decision resolves
+        them from its own rule-set store by `ruleSet` and `milestone.ruleScope`.
+
+
+        Without `dryRun` the evaluation is stored with its fact hash, rule-set version, policy and
+        engine build, and `decision.made` is published. With `dryRun: true` nothing is stored or
+        published and `evaluationId` is absent.
+
+
+        Re-sending an identical bundle (same `factsSha256`) under the same rule-set version, policy
+        and engine build gives the same decision. Whether the stored evaluation is then reused
+        instead of stored again is pending approval (`x-pending: LEAD, TV4`); no 409 is defined for
+        it because re-evaluating a milestone is the normal flow.
+
+
+        A rule that cannot be evaluated does not fail the request: the engine falls back as its
+        policy says and reports it in `selection` and `trace.rules[].outcome = FAILED`.
+      x-permission: engine:evaluate
+      x-pending: [LEAD]
+      x-pending-notes:
+        - "LEAD: identity of execution when it calls this route (service-to-service token); today only user tokens carry engine:evaluate (CONTRACT_OWNER, FINANCE_APPROVER, ADMIN_AUDITOR)."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EvaluationRequest" }
+            examples:
+              penaltyMS0020:
+                summary: Data Pack milestone MS0020 (contract CT0005), completed 6 days after grace
+                description: >
+                  Every fact comes from the official Data Pack rows of MS0020, money converted from
+                  million to VND (D3, ×1,000,000). `ruleSet.version` is illustrative until the
+                  rule-set contract defines how Data Pack rule sets are versioned.
+                value:
+                  schema: SCW_MILESTONE_FACTS_V1
+                  dryRun: false
+                  ruleSet: { id: R_SERVICE_STD, version: "1" }
+                  contract:
+                    id: CT0005
+                    valueVnd: "2250000000"
+                    signedOn: "2026-06-10"
+                    autoReleaseAllowed: false
+                    buyerId: B010
+                    supplierId: S024
+                  milestone:
+                    id: MS0020
+                    sequence: 3
+                    type: FINAL_ACCEPTANCE
+                    ruleScope: "R_SERVICE_STD:FINAL_ACCEPTANCE"
+                    due: "2026-11-02"
+                    percent: "40.00"
+                    plannedVnd: "900000000"
+                    conditionLogic: ALL
+                    requiredEvents: [ACCEPTANCE, INVOICE]
+                    requiredCondition: "EVENT:ACCEPTANCE AND EVENT:INVOICE AND APPROVAL_QUORUM:1 AND NO_OPEN_DISPUTE"
+                    invoiceRequired: true
+                    approvalRequired: true
+                    approvalQuorum: 1
+                    approvalRoles: [CONTRACT_OWNER]
+                    holdOnOpenDispute: true
+                    latePenalty: true
+                    graceDays: 5
+                    penaltyRatePct: "0.15"
+                    maxPenaltyPct: "8.00"
+                  events:
+                    - { id: EV00037, contractId: CT0005, milestoneId: MS0020, occurredAt: "2026-11-12T09:50:00", type: ACCEPTANCE, status: CONFIRMED, actorPartyId: B010, documentId: ACC-CT0005-03 }
+                    - { id: EV00038, contractId: CT0005, milestoneId: MS0020, occurredAt: "2026-11-13T10:40:00", type: INVOICE, status: CONFIRMED, actorPartyId: S024, documentId: INV-CT0005-03 }
+                    - { id: EV00039, contractId: CT0005, milestoneId: MS0020, occurredAt: "2026-11-13T17:10:00", type: APPROVAL, status: APPROVED, actorPartyId: A028, documentId: APR-CT0005-30 }
+                  referencedEvents: []
+                  parties:
+                    - { id: B010, type: BUYER, allowedEventTypes: [CONTRACT_SIGNED, ACCEPTANCE, DISPUTE, CONTRACT_CLOSE_REQUEST], approvalRole: NONE, canApprovePayment: false, status: ACTIVE }
+                    - { id: S024, type: SUPPLIER, allowedEventTypes: [DELIVERY, INVOICE, WARRANTY_COMPLETED, DISPUTE], approvalRole: NONE, canApprovePayment: false, status: ACTIVE }
+                    - { id: A028, type: APPROVER, parentId: B010, allowedEventTypes: [APPROVAL, REJECTION, DISPUTE], approvalRole: CONTRACT_OWNER, approvalLimitVnd: "20000000000", canApprovePayment: true, status: ACTIVE }
+                  voidedEventIds: []
+      responses:
+        "200":
+          description: >
+            The decision (PHAN_TICH_THIET_KE.md §6: 200, also for a dry run).
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/Evaluation" }
+              examples:
+                penaltyMS0020:
+                  summary: Engine output for MS0020 (matches tests/golden/datapack_output.json)
+                  description: >
+                    decision, reasonCode, ruleId, milestoneStatus, evidence, counts, trace and the
+                    million amounts are the engine's real output for MS0020. `evaluationId`,
+                    `evaluatedAt` and `requestId` are illustrative. `policy` and `engine` are the
+                    current CodeCash values (profile BTC_SUBMISSION, pending LEAD). VND amounts are
+                    exact here because the Data Pack amounts have two decimals in million.
+                  value:
+                    success: true
+                    requestId: 6f1c2a9e-1b7d-4f0e-8a51-0d3c5b7e9f12
+                    data:
+                      evaluationId: 0b6f7a52-3c1e-4f43-9d2a-6c1d2f7e8a90
+                      dryRun: false
+                      milestoneId: MS0020
+                      contractId: CT0005
+                      evaluatedAt: "2026-12-01T10:00:00.000Z"
+                      decision: PENALTY
+                      paysOut: true
+                      reasonCode: LATE_COMPLETION
+                      ruleId: PR0062
+                      milestoneStatus: PAID_WITH_PENALTY
+                      selection: FIRST_MATCH
+                      amounts:
+                        plannedVnd: "900000000"
+                        payableVnd: "891900000"
+                        penaltyVnd: "8100000"
+                        rawPenaltyVnd: "8100000"
+                      facts:
+                        evidence: [EV00037, EV00038, EV00039]
+                        requiredEventCount: 2
+                        validRequiredEventCount: 2
+                        missing: []
+                        unauthorized: []
+                        duplicates: []
+                        unrelated: []
+                        voided: []
+                        openDispute: false
+                        openDisputeIds: []
+                        validRejectionCount: 0
+                        approvalRequired: true
+                        validApprovalCount: 1
+                        quorum: 1
+                        daysLate: 6
+                        completedAt: "2026-11-13T10:40:00"
+                        conditionsMet: ["EVENT:ACCEPTANCE", "EVENT:INVOICE", "APPROVAL_QUORUM:1", "NO_OPEN_DISPUTE"]
+                        missingConditions: []
+                        issues: []
+                        notes: []
+                        warnings: []
+                      trace:
+                        rules:
+                          - { ruleId: PR0057, outcome: NOT_MATCHED }
+                          - { ruleId: PR0058, outcome: NOT_MATCHED }
+                          - { ruleId: PR0059, outcome: NOT_MATCHED }
+                          - { ruleId: PR0060, outcome: NOT_MATCHED }
+                          - { ruleId: PR0061, outcome: NOT_MATCHED }
+                          - { ruleId: PR0062, outcome: MATCHED }
+                          - { ruleId: PR0063, outcome: NOT_EVALUATED }
+                          - { ruleId: PR0064, outcome: NOT_EVALUATED }
+                        variables:
+                          open_dispute: false
+                          valid_rejection_event_count: "0"
+                          unauthorized_required_event_count: "0"
+                          required_event_completion_rate: "1"
+                          approval_required: true
+                          valid_approval_count: "1"
+                          required_approval_quorum: "1"
+                          late_penalty_applicable: true
+                          actual_completion_date: "2026-11-13"
+                          due_date: "2026-11-02"
+                          grace_period_days: "5"
+                          all_required_conditions_met: true
+                          planned_payment_vnd_mn: "900.00"
+                          days_late_after_grace: "6"
+                          penalty_rate_pct_per_day: "0.15"
+                          max_penalty_pct: "8.00"
+                          invoice_required: true
+                          hold_on_open_dispute: true
+                          payment_percent: "40.00"
+                          contract_value_vnd_mn: "2250"
+                          auto_release_allowed: false
+                        engineAmounts: { payableMillion: "891.90", penaltyMillion: "8.10", rawPenaltyMillion: "8.10000" }
+                      reproducibility:
+                        factsSha256: eb6e10064022180505ed6ec41083717f9c5adb76760dc0f30f2092c82e79dee8
+                        decisionSha256: 3447839eb34673dc8387ddf4498493c33d381df5add94c39e79d63ded880b8ad
+                        ruleSet: { id: R_SERVICE_STD, version: "1" }
+                        policy: { id: CASE4_BTC, version: "2.0.0", hash: e8f3dad32b728ea9598fe0fa36fb467d656abbcb8f6d529684a36a890fa6c033, switches: [] }
+                        engine: { specVersion: "1.2", build: c7fb3fb0da56e8c895e6d0b406e2ebc0aabe7f13c39757d2e3da815782ebfd38 }
+        "400":
+          description: >
+            The body does not match the schema (missing field, wrong type, unknown field). `code` is
+            `<FIELD_CODE>:<field>` of the first problem; `errors` lists every field
+            (`app/errors.py`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+              example:
+                type: "urn:problem:required"
+                title: Bad Request
+                status: 400
+                detail: "REQUIRED:milestone.plannedVnd"
+                instance: /api/v1/evaluations
+                code: "REQUIRED:milestone.plannedVnd"
+                traceId: 6f1c2a9e-1b7d-4f0e-8a51-0d3c5b7e9f12
+                errors:
+                  - { field: milestone.plannedVnd, code: REQUIRED }
+        "401":
+          description: No token (`AUTHENTICATION_REQUIRED`) or a token that fails RS256/JWKS checks (`INVALID_SESSION`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "403":
+          description: The caller's role lacks `engine:evaluate` (`PERMISSION_DENIED`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: >
+            `INVALID_FACTS` (SERVICE.md, PHAN_TICH_THIET_KE.md §6): the bundle is well-formed but its
+            facts do not fit together, with one `errors` entry per field. Cases: an event of
+            another milestone or contract in `events`; a `referenceEventId` found in neither
+            `events` nor `referencedEvents`; an `actorPartyId`, `buyerId` or `supplierId` missing
+            from `parties`; a `voidedEventIds` entry not in `events`; `ruleScope` or `ruleSet`
+            unknown to decision or not published. Per-field codes beyond the generic
+            `INVALID_VALUE` are pending approval (`x-pending: LEAD`).
+          x-pending: [LEAD]
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+              example:
+                type: "urn:problem:invalid-facts"
+                title: Unprocessable Content
+                status: 422
+                detail: INVALID_FACTS
+                instance: /api/v1/evaluations
+                code: INVALID_FACTS
+                traceId: 6f1c2a9e-1b7d-4f0e-8a51-0d3c5b7e9f12
+                errors:
+                  - { field: events.2.referenceEventId, code: INVALID_VALUE }
+        "500":
+          description: >
+            `INTERNAL_ERROR`: the engine failed on facts that passed validation. The legacy codes
+            `EVALUATION_FAILED` and `ENGINE_INVARIANT_VIOLATION` are not adopted without approval
+            (`x-pending: LEAD`).
+          x-pending: [LEAD]
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "503":
+          description: >
+            `STORAGE_UNAVAILABLE`: the database is down, so a non-dry-run evaluation cannot be stored.
+            Execution keeps the milestone `PENDING_EVALUATION` and retries (S3).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
 components:
   securitySchemes:
     bearer: { type: http, scheme: bearer, bearerFormat: JWT }
+
+  schemas:
+    Envelope:
+      type: object
+      required: [success, data, requestId]
+      properties:
+        success: { const: true }
+        data: {}
+        requestId: { type: string }
+
+    Problem:
+      type: object
+      description: RFC 9457 problem details, the same body as the Node chassis (`app/errors.py`).
+      required: [type, title, status, code]
+      properties:
+        type: { type: string, example: "urn:problem:invalid-facts" }
+        title: { type: string, example: Unprocessable Content }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string }
+        code: { type: string, example: INVALID_FACTS }
+        traceId: { type: string, description: "The request id (`x-request-id`)." }
+        statusCode: { type: integer, description: "Kept for older clients; equals `status`." }
+        message: { type: string, description: "Kept for older clients; equals `code`." }
+        requestId: { type: string }
+        errors:
+          type: array
+          items:
+            type: object
+            required: [field, code]
+            properties:
+              field: { type: string, example: events.2.referenceEventId }
+              code: { type: string, example: INVALID_VALUE }
+
+    Vnd:
+      type: string
+      pattern: "^[0-9]+$"
+      description: Whole VND as a decimal string (D3, ADR 007, `contract-package.v1.json`); never a float.
+      example: "900000000"
+
+    VndDecimal:
+      type: string
+      pattern: "^[0-9]+(\\.[0-9]+)?$"
+      description: VND before rounding, may carry decimals; used only for reconciliation.
+      example: "8100000"
+
+    Percent:
+      type: string
+      pattern: "^[0-9]+(\\.[0-9]{1,2})?$"
+      description: Percent as a decimal string, as in `contract-package.v1.json`.
+      example: "0.15"
+
+    IsoDate:
+      type: string
+      format: date
+      example: "2026-11-02"
+
+    Decision:
+      type: string
+      enum: [RELEASE, PENALTY, HOLD, REJECT]
+      description: >
+        Engine decision (NGHIEP_VU.md §14.1). RELEASE and PENALTY pay out (policy `decisions.*.pays`);
+        HOLD and REJECT pay nothing.
+
+    ReasonCode:
+      type: string
+      enum: [OPEN_DISPUTE, REJECTION_PRESENT, UNAUTHORIZED_EVENT, MISSING_REQUIRED_EVENT,
+             APPROVAL_QUORUM_NOT_MET, LATE_COMPLETION, ALL_CONDITIONS_MET, UNRESOLVED_CONDITION]
+      description: Reason of the decision (NGHIEP_VU.md §14.2; policy `reasons`).
+
+    MilestoneStatus:
+      type: string
+      enum: [PLANNED, IN_PROGRESS, WAITING_EVIDENCE, WAITING_APPROVAL, ON_HOLD, REJECTED,
+             ELIGIBLE_FOR_PAYMENT, PAID_WITH_PENALTY]
+      description: >
+        Milestone status the decision implies (NGHIEP_VU.md §14.3; policy `statuses`). Execution owns
+        the milestone state; its own states `PENDING_EVALUATION`, `PAYMENT_REQUESTED`, `COMPLETED`
+        (PHAN_TICH_THIET_KE.md §5.2) never come from decision.
+
+    Selection:
+      type: string
+      enum: [FIRST_MATCH, STRUCTURE_FALLBACK, ANOMALY_FALLBACK, PAYMENT_GUARD_FALLBACK,
+             RULE_ERROR_FALLBACK, AMOUNT_GUARD_FALLBACK]
+      description: How the applied rule was chosen (NGHIEP_VU.md §14.12; `codecash_engine/rules.py`).
+
+    RuleOutcome:
+      type: string
+      enum: [MATCHED, NOT_MATCHED, OVERRIDDEN, SET_ASIDE, FAILED, NOT_EVALUATED]
+      description: What happened to one rule of the scope (NGHIEP_VU.md §14.11).
+
+    RuleSetRef:
+      type: object
+      description: >
+        The published rule-set version the contract is bound to (N1: one published rule set per
+        contract). Execution copies it from the signed package (`contract-package.v1.json` →
+        `ruleSet`).
+      required: [id, version]
+      additionalProperties: false
+      properties:
+        id: { type: string, example: R_SERVICE_STD }
+        version: { type: string, example: "1" }
+        sha256:
+          type: string
+          pattern: "^[a-f0-9]{64}$"
+          description: Optional; when sent, decision refuses (422) a stored version whose hash differs.
+
+    EvaluationRequest:
+      type: object
+      description: >
+        Fact bundle of one milestone (schema `SCW_MILESTONE_FACTS_V1`). It mirrors the Data Pack
+        columns the engine reads, measured by running the engine on all 405 milestones under every
+        profile and switch; nothing else is required. Optional fields are omitted, not sent as
+        `null`, so the fact hash is stable. Everything except `dryRun` is hashed into
+        `reproducibility.factsSha256`.
+      required: [schema, ruleSet, contract, milestone, events, parties]
+      additionalProperties: false
+      properties:
+        schema:
+          const: SCW_MILESTONE_FACTS_V1
+          description: Version of this bundle, in the style of `SCW_CONTRACT_PACKAGE_V1`.
+        dryRun:
+          type: boolean
+          default: false
+          description: >
+            Run the engine without storing the evaluation or publishing `decision.made` ("chạy
+            thử", PHAN_TICH_THIET_KE.md §6; replaces the legacy verification view). Whether a dry run
+            may target an unpublished (DRAFT) rule-set version is pending (`x-pending: LEAD`).
+          x-pending: [LEAD]
+        ruleSet: { $ref: "#/components/schemas/RuleSetRef" }
+        contract: { $ref: "#/components/schemas/ContractFacts" }
+        milestone: { $ref: "#/components/schemas/MilestoneFacts" }
+        events:
+          type: array
+          description: >
+            Every recorded event of this milestone, any status, with the same contract and milestone
+            ids. The engine itself removes duplicates, unauthorized and unrelated events and
+            reports them; execution must not filter them first.
+          items: { $ref: "#/components/schemas/EventFact" }
+        referencedEvents:
+          type: array
+          default: []
+          description: >
+            Events of other milestones of the same contract that an event above points to with
+            `referenceEventId` (a dispute resolution, for instance). The engine looks references up
+            across the whole data set (`pack.event_by_id`); in the Data Pack all 8 references point
+            inside their own milestone, so this list is empty there. These events are only looked up
+            and never counted as evidence of this milestone.
+          x-pending: [TV4]
+          items: { $ref: "#/components/schemas/EventFact" }
+        parties:
+          type: array
+          minItems: 2
+          description: >
+            The buyer, the supplier and every party that is the actor of an event above (approvers
+            are parties with `parentId` = their side), as the legacy verification bundle selects
+            them. The engine checks authority, approval limits and roles against these rows.
+          x-pending: [TV4]
+          items: { $ref: "#/components/schemas/PartyFact" }
+        voidedEventIds:
+          type: array
+          default: []
+          uniqueItems: true
+          description: >
+            Events voided by an exception approved by a controller (BR-B12 in execution; engine
+            BR-19). They are excluded from the evaluation and reported in `facts.voided`.
+          items: { type: string }
+
+    ContractFacts:
+      type: object
+      description: Contract facts the engine reads (`contracts.csv` columns used).
+      required: [id, valueVnd, signedOn, autoReleaseAllowed, buyerId, supplierId]
+      additionalProperties: false
+      properties:
+        id: { type: string, description: "Contract id in execution (Data Pack: `contract_id`).", example: CT0005 }
+        valueVnd:
+          allOf: [{ $ref: "#/components/schemas/Vnd" }]
+          description: "Contract value (`contract_value_vnd_mn` × 1,000,000; package `contract.valueVnd`)."
+        signedOn:
+          allOf: [{ $ref: "#/components/schemas/IsoDate" }]
+          description: >
+            Signing date (`signing_date`). The package has no such field, only
+            `signatures[].signedAt`; which signature gives the date is for TV4 to confirm.
+          x-pending: [TV4]
+        autoReleaseAllowed:
+          type: boolean
+          description: "`auto_release_allowed`. Not in `contract-package.v1.json`; source to be confirmed by TV4 (and TV2)."
+          x-pending: [TV4]
+        buyerId: { type: string, description: "Buyer organization (package `parties.buyer.id`; `buyer_id`).", example: B010 }
+        supplierId: { type: string, description: "Supplier organization (package `parties.supplier.id`; `supplier_id`).", example: S024 }
+
+    MilestoneFacts:
+      type: object
+      description: >
+        Milestone facts the engine reads (`milestones.csv` columns used). Per-milestone grace, rate
+        and cap are required because they differ from the contract's values in 185 of 405 Data Pack
+        milestones.
+      required: [id, sequence, type, ruleScope, due, percent, plannedVnd, conditionLogic,
+                 requiredEvents, requiredCondition, invoiceRequired, approvalRequired, approvalQuorum,
+                 approvalRoles, holdOnOpenDispute, latePenalty, graceDays, penaltyRatePct, maxPenaltyPct]
+      additionalProperties: false
+      properties:
+        id: { type: string, description: "Milestone id in execution (`milestone_id`).", example: MS0020 }
+        sequence: { type: integer, minimum: 1, description: "Package `milestones[].sequence`." }
+        type: { type: string, description: "Milestone type (package `type`; `milestone_type`).", example: FINAL_ACCEPTANCE }
+        ruleScope:
+          type: string
+          description: >
+            Scope of rules in the rule set (`release_rule_code`). Equals `<ruleSet.id>:<type>` for
+            405/405 Data Pack milestones; contracts with their own workflow (`APP_…`, NGHIEP_VU.md
+            §6.3) may differ, so it is sent rather than derived. Not in the package.
+          x-pending: [TV4]
+          example: "R_SERVICE_STD:FINAL_ACCEPTANCE"
+        due: { allOf: [{ $ref: "#/components/schemas/IsoDate" }], description: "Due date (package `due`; `due_date`)." }
+        percent: { allOf: [{ $ref: "#/components/schemas/Percent" }], description: "Share of the contract value (package `percent`; `payment_percent`)." }
+        plannedVnd: { allOf: [{ $ref: "#/components/schemas/Vnd" }], description: "Planned payment P (package `plannedVnd`; `planned_payment_vnd_mn` × 1,000,000)." }
+        conditionLogic:
+          type: string
+          description: "`condition_logic` (ALL in every Data Pack milestone). Not in the package."
+          x-pending: [TV4]
+          example: ALL
+        requiredEvents:
+          type: array
+          items: { type: string }
+          description: "Required evidence types (package `requiredEvents`; `required_event_types`)."
+        requiredCondition:
+          type: string
+          description: >
+            `required_condition`. Not in the package; in the Data Pack it can be rebuilt from
+            requiredEvents, approvalRequired, approvalQuorum and holdOnOpenDispute (405/405), but who
+            builds it is for TV4 to confirm.
+          x-pending: [TV4]
+        invoiceRequired:
+          type: boolean
+          description: "`invoice_required`. Not in the package and not derivable: it disagrees with `requiredEvents` containing INVOICE in 15 of 405 Data Pack milestones."
+          x-pending: [TV4]
+        approvalRequired:
+          type: boolean
+          description: "`approval_required`. Not in the package as such (only `approvalRoles`)."
+          x-pending: [TV4]
+        approvalQuorum:
+          type: integer
+          minimum: 0
+          description: "`required_approval_quorum` (equals the contract's `approval_quorum` in the Data Pack). Not in the package."
+          x-pending: [TV4]
+        approvalRoles:
+          type: array
+          items: { type: string }
+          description: "Roles whose approval counts (package `approvalRoles`; `required_approval_roles`)."
+        holdOnOpenDispute:
+          type: boolean
+          description: "`hold_on_open_dispute` (TRUE in every Data Pack milestone). Not in the package."
+          x-pending: [TV4]
+        latePenalty: { type: boolean, description: "Package `latePenalty`; `late_penalty_applicable`." }
+        graceDays: { type: integer, minimum: 0, description: "Package `graceDays`; `grace_period_days`." }
+        penaltyRatePct: { allOf: [{ $ref: "#/components/schemas/Percent" }], description: "Package `penaltyRatePct`; `penalty_rate_pct_per_day`." }
+        maxPenaltyPct: { allOf: [{ $ref: "#/components/schemas/Percent" }], description: "Package `maxPenaltyPct`; `max_penalty_pct`." }
+
+    EventFact:
+      type: object
+      description: One recorded event (`events.csv` columns the engine reads).
+      required: [id, contractId, milestoneId, occurredAt, type, status, actorPartyId]
+      additionalProperties: false
+      properties:
+        id: { type: string, description: "`event_id`.", example: EV00038 }
+        contractId: { type: string, description: "`contract_id`; the engine reports events of another contract as unrelated." }
+        milestoneId: { type: string, description: "`milestone_id`." }
+        occurredAt:
+          type: string
+          description: >
+            `event_timestamp`, ISO 8601 local date-time as in the Data Pack (`2026-11-13T10:40:00`).
+            The engine orders events by (occurredAt, id) and compares it as text, so execution must
+            send one fixed format; the time zone convention is for TV4 to confirm.
+          x-pending: [TV4]
+          example: "2026-11-13T10:40:00"
+        type: { type: string, description: "`event_type` (EventType of the contract service).", example: INVOICE }
+        status: { type: string, description: "`event_status` (CONFIRMED, APPROVED, …; valid values per type come from the policy).", example: CONFIRMED }
+        actorPartyId: { type: string, description: "`actor_party_id`; must be in `parties`.", example: S024 }
+        documentId: { type: string, description: "`document_id`; used to detect duplicates." }
+        referenceEventId: { type: string, description: "`reference_event_id`; must be in `events` or `referencedEvents`." }
+
+    PartyFact:
+      type: object
+      description: >
+        A party as the engine sees it (`parties.csv` columns used). In this system sides are identity
+        organizations and actors are users with roles; how execution maps a user to these fields is
+        for TV4 to confirm.
+      required: [id, type, allowedEventTypes, approvalRole, canApprovePayment, status]
+      additionalProperties: false
+      x-pending: [TV4]
+      properties:
+        id: { type: string, description: "`party_id`.", example: A028 }
+        type: { type: string, enum: [BUYER, SUPPLIER, APPROVER], description: "`party_type` (the three values of the Data Pack)." }
+        parentId: { type: string, description: "`parent_party_id`: the side an approver belongs to." }
+        allowedEventTypes: { type: array, items: { type: string }, description: "`allowed_event_types`." }
+        approvalRole: { type: string, description: "`approval_role` (NONE for the sides).", example: CONTRACT_OWNER }
+        approvalLimitVnd:
+          allOf: [{ $ref: "#/components/schemas/Vnd" }]
+          description: "`approval_limit_vnd_mn` × 1,000,000 (package `party.approvalLimitVnd`); omitted when the party has none."
+        canApprovePayment: { type: boolean, description: "`can_approve_payment`." }
+        status: { type: string, description: "`status` (ACTIVE, …).", example: ACTIVE }
+
+    Evaluation:
+      type: object
+      description: The decision of one milestone, its amounts, the facts behind it and the trace.
+      required: [dryRun, milestoneId, contractId, evaluatedAt, decision, paysOut, reasonCode, ruleId,
+                 milestoneStatus, selection, amounts, facts, trace, reproducibility]
+      properties:
+        evaluationId:
+          type: string
+          format: uuid
+          description: Id of the stored evaluation (`decision.made` → `evaluationId`). Absent on a dry run.
+        dryRun: { type: boolean }
+        milestoneId: { type: string }
+        contractId: { type: string }
+        evaluatedAt: { type: string, format: date-time, description: "When decision ran the engine (UTC). Not part of any hash." }
+        decision: { $ref: "#/components/schemas/Decision" }
+        paysOut:
+          type: boolean
+          description: True for a decision that pays (policy `decisions.*.pays`; RELEASE, PENALTY). Basis of the web type guard `isPayableDecision` and of BR-B10 in payment.
+        reasonCode: { $ref: "#/components/schemas/ReasonCode" }
+        ruleId: { type: string, description: "The rule applied (first match by priority)." }
+        milestoneStatus: { $ref: "#/components/schemas/MilestoneStatus" }
+        selection: { $ref: "#/components/schemas/Selection" }
+        amounts: { $ref: "#/components/schemas/Amounts" }
+        facts: { $ref: "#/components/schemas/EvaluationFacts" }
+        trace: { $ref: "#/components/schemas/EvaluationTrace" }
+        reproducibility: { $ref: "#/components/schemas/Reproducibility" }
+
+    Amounts:
+      type: object
+      description: >
+        Money of the decision in whole VND (BR-B06; NGHIEP_VU.md §7): RELEASE pays P and penalty 0;
+        PENALTY pays `MAX(0, P − F)` with F rounded before subtracting, so payable + penalty = P; HOLD
+        and REJECT pay 0. **Pending D4**: the engine rounds F to 0.01 million (10,000 VND) HALF_UP; D4
+        decides whether VND amounts keep that quantum or round to 1 VND for contracts made in the
+        app. How the engine amount becomes whole VND is therefore not fixed by this contract; the
+        example shows engine amount × 1,000,000, which both D4 options give for Data Pack amounts.
+      required: [plannedVnd, payableVnd, penaltyVnd, rawPenaltyVnd]
+      x-pending: [D4]
+      properties:
+        plannedVnd: { allOf: [{ $ref: "#/components/schemas/Vnd" }], description: "P, as sent." }
+        payableVnd: { allOf: [{ $ref: "#/components/schemas/Vnd" }], description: "Amount to pay (decision.made `payableVnd`). Pending D4." }
+        penaltyVnd: { allOf: [{ $ref: "#/components/schemas/Vnd" }], description: "Penalty F after rounding (decision.made `penaltyVnd`). Pending D4." }
+        rawPenaltyVnd: { allOf: [{ $ref: "#/components/schemas/VndDecimal" }], description: "F before rounding (engine `raw_penalty`), for reconciliation. Pending D4." }
+
+    EvaluationFacts:
+      type: object
+      description: >
+        Facts behind the decision, the engine result renamed to camelCase as the legacy API did
+        (`Evaluation` type of the shared web contracts). Ids refer to `events` of the request.
+      properties:
+        evidence: { type: array, items: { type: string }, description: "Events counted as valid evidence." }
+        requiredEventCount: { type: integer }
+        validRequiredEventCount: { type: integer }
+        missing: { type: array, items: { type: string }, description: "Required event types still missing (BR-B04)." }
+        unauthorized: { type: array, items: { type: string }, description: "Events by a party without authority (not counted, BR-B03)." }
+        duplicates:
+          type: array
+          description: Pairs [duplicate, kept] of event ids.
+          items: { type: array, items: { type: string }, minItems: 2, maxItems: 2 }
+        unrelated: { type: array, items: { type: string } }
+        voided: { type: array, items: { type: string } }
+        openDispute: { type: boolean, description: "BR-B01." }
+        openDisputeIds: { type: array, items: { type: string } }
+        validRejectionCount: { type: integer, description: "BR-B02." }
+        approvalRequired: { type: boolean }
+        validApprovalCount: { type: integer, description: "Approvals counted once per role (BR-B05 is enforced by execution when recording)." }
+        quorum: { type: integer }
+        daysLate: { type: integer, description: "Days late after the grace period (BR-B06)." }
+        completedAt: { type: [string, "null"], description: "Completion time the engine derived from the evidence." }
+        conditionsMet: { type: array, items: { type: string } }
+        missingConditions: { type: array, items: { type: string } }
+        issues: { type: array, items: { type: string }, description: "Structural problems of the facts." }
+        notes: { type: array, items: { type: string } }
+        warnings: { type: array, items: { type: string }, description: "Sequence warnings; they never change the decision." }
+
+    EvaluationTrace:
+      type: object
+      description: >
+        Rule trace (BR-17 of the engine; the `explain` output of the legacy CLI trace). Basis of the
+        web `<DecisionTrace>` (RulesPanel, VariablesPanel).
+      required: [rules, variables]
+      properties:
+        rules:
+          type: array
+          description: Every rule of the scope in priority order and what happened to it.
+          items:
+            type: object
+            required: [ruleId, outcome]
+            properties:
+              ruleId: { type: string }
+              outcome: { $ref: "#/components/schemas/RuleOutcome" }
+        variables:
+          type: object
+          description: >
+            Rule variables exactly as the engine saw them (engine names, snake_case; decimals and
+            dates as text; money in million VND as in the rule language).
+          additionalProperties:
+            type: [string, boolean, "null"]
+        engineAmounts:
+          type: object
+          description: >
+            Engine amounts in million VND before conversion (engine `payable`, `penalty`,
+            `raw_penalty`); compared with `tests/golden/datapack_output.json`. Kept or dropped by D4.
+          x-pending: [D4]
+          properties:
+            payableMillion: { type: string }
+            penaltyMillion: { type: string }
+            rawPenaltyMillion: { type: string }
+
+    Reproducibility:
+      type: object
+      description: >
+        What a replay needs (CLAUDE.md §4: "mỗi quyết định lưu kèm phiên bản bộ luật và mã băm gói dữ
+        kiện"; legacy trace: inputFingerprint, policy, engineBuild, specVersion). The same facts,
+        rule-set version, policy hash and engine build give the same decision, amounts and trace.
+        These fields are stored with every non-dry-run evaluation, together with the request body.
+      required: [factsSha256, decisionSha256, ruleSet, policy, engine]
+      properties:
+        factsSha256:
+          type: string
+          pattern: "^[a-f0-9]{64}$"
+          description: >
+            SHA-256 of the canonical JSON of the request without `dryRun`, using the chassis
+            `canonical()` (keys sorted, no spaces, absent keys omitted; `nest-common/src/audit-chain.ts`)
+            so execution can compute the same value. Whether execution sends its own value to be
+            checked is for TV4 to decide.
+          x-pending: [TV4]
+        decisionSha256:
+          type: string
+          pattern: "^[a-f0-9]{64}$"
+          description: >
+            SHA-256 of the canonical JSON of {milestoneId, contractId, evaluationId, decision,
+            reasonCode, ruleId, milestoneStatus, payableVnd, penaltyVnd, evidence}, after the legacy
+            `decisionHash`. Payment checks it in S4 ("xác nhận quyết định … mã băm quyết định").
+            Absent fields are omitted (dry run: no evaluationId).
+        ruleSet: { $ref: "#/components/schemas/RuleSetRef" }
+        policy:
+          type: object
+          description: >
+            Engine policy pack used (`policy/case4_btc.json`): id, version, hash and the switches the
+            run profile applied. The profile is server configuration, never a request field (N1);
+            BTC_SUBMISSION or WORKFLOW is pending (`x-pending: LEAD`).
+          x-pending: [LEAD]
+          required: [id, version, hash, switches]
+          properties:
+            id: { type: string, example: CASE4_BTC }
+            version: { type: string, example: "2.0.0" }
+            hash: { type: string, pattern: "^[a-f0-9]{64}$" }
+            switches: { type: array, items: { type: string } }
+        engine:
+          type: object
+          required: [specVersion, build]
+          properties:
+            specVersion: { type: string, description: "Engine specification version (`SPEC_VERSION`).", example: "1.2" }
+            build: { type: string, pattern: "^[a-f0-9]{64}$", description: "SHA-256 over engine sources, rule catalogue and policy packs (`engine_build()`)." }
