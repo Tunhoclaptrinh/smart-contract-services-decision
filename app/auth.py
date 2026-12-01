@@ -8,7 +8,7 @@ checks as the chassis' JwtAuthGuard. Use `Depends(actor)` for "signed in" and
 
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import httpx
@@ -123,8 +123,48 @@ def actor(request: Request) -> Actor:
     if not header.startswith("Bearer "):
         raise Problem(401, "AUTHENTICATION_REQUIRED")
     who = verify(header[7:])
+    # Use the same authority as the Node replicas, without trusting token grants.
+    if settings().jwks_url:
+        who = replace(who, permissions=runtime_permissions(who.role, header))
     request.state.actor = who
     return who
+
+
+def runtime_permissions(role: str, authorization: str) -> tuple[str, ...]:
+    """Read current grants for each request; an unavailable authority fails closed."""
+    jwks_url = settings().jwks_url or ""
+    url = jwks_url.rsplit("/", 2)[0] + "/permissions/effective"
+    try:
+        response = httpx.get(url, headers={"Authorization": authorization}, timeout=2.0)
+        if response.status_code in (401, 403):
+            raise Problem(response.status_code, "PERMISSION_DENIED")
+        response.raise_for_status()
+        matrix = response.json()["data"]
+        version = matrix["version"]
+        if not isinstance(version, int) or isinstance(version, bool) or version < 0:
+            raise ValueError("Invalid matrix version")
+        ceiling = matrix["maxScope"][role]
+        if ceiling not in {"all", "org", "own", "assigned"}:
+            raise ValueError("Invalid role ceiling")
+        grants = []
+        for module in matrix["modules"]:
+            for permission in module["permissions"]:
+                scope = permission["grants"].get(role)
+                if scope is None:
+                    continue
+                if scope not in {"all", "org", "own", "assigned"}:
+                    raise ValueError("Invalid scope")
+                if scope != ceiling and not (
+                    ceiling == "all" or (ceiling == "org" and scope != "all")
+                ):
+                    raise ValueError("Scope exceeds ceiling")
+                key = permission["key"]
+                if not isinstance(key, str):
+                    raise ValueError("Invalid permission key")
+                grants.append(key)
+        return tuple(sorted(set(grants)))
+    except (httpx.HTTPError, AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise Problem(503, "PERMISSIONS_UNAVAILABLE") from exc
 
 
 def require(permission: str):
