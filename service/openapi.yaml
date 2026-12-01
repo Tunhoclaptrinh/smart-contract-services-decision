@@ -3,6 +3,8 @@ info:
   title: decision
   version: 0.2.0
   description: >
+    With JWKS_URL configured, authenticated requests read the current identity permission matrix;
+    invalid or unavailable snapshots return 503 PERMISSIONS_UNAVAILABLE.
     Decision service (TV5). Evaluates one milestone from its fact bundle against one published,
     versioned rule set and returns the decision (RELEASE, HOLD, PENALTY, REJECT), the amounts and
     the rule trace (BR-B01, B02, B04, B06, B07; PHAN_TICH_THIET_KE.md §4, §6, §7). The engine is a

@@ -20,6 +20,7 @@ jobs:
       - run: pip install -e ".[dev]"
       - name: Permission matrix matches the parent repository
         run: python scripts/sync_contracts.py --check
+      - run: mypy --follow-imports=skip --ignore-missing-imports app
       - run: ruff check app tests
       - run: ruff format --check app tests
       - run: pytest -q

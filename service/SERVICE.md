@@ -19,7 +19,7 @@ với mã.
 | Tệp | Làm gì |
 | --- | --- |
 | `app/main.py` | Khởi động: tiền tố `/api/v1`, `x-request-id`, CORS, `/health` có kiểm database, phong bì `ok()`; nơi gắn router của service |
-| `app/auth.py` | Kiểm token RS256 (JWKS hoặc `JWT_PUBLIC_KEY`), `actor`, `require("<quyền>")` theo ma trận quyền |
+| `app/auth.py` | Kiểm token RS256; nếu có JWKS_URL, actor lấy quyền hiện hành từ identity cho mỗi request (không dùng quyền cũ của token), lỗi nguồn quyền trả 503 |
 | `app/errors.py` | Lỗi RFC 9457 problem+json, `Problem(status, code)`, lỗi theo trường từ kiểm body |
 | `app/db.py` | Kết nối PostgreSQL, `ping()` |
 | `app/config.py` | Biến môi trường |
@@ -57,3 +57,21 @@ Xem `../btl-backend/docs/nhiem-vu/TV5.md` mục "Mã cũ để xem và chuyển"
 ## Rà soát nghiệp vụ
 
 ## Cải tiến so với bản cũ
+
+## Đồng bộ quyền lúc chạy (P3)
+
+Khi có `JWKS_URL` (như compose), `actor()` lấy `/permissions/effective` cùng gốc `/api/v1`
+của identity bằng Authorization của người gọi, timeout 2 giây. `runtime_permissions` kiểm version,
+scope và maxScope trước khi tạo danh sách quyền; không lưu token, không log token, không dùng
+bản sao tĩnh thay thế khi identity lỗi. `require()` vì vậy nhận quyền mới ở request kế tiếp.
+401/403 từ identity giữ nguyên trạng thái từ chối; mất kết nối hoặc dữ liệu sai trả RFC 9457
+503 `PERMISSIONS_UNAVAILABLE`. Dùng `JWT_PUBLIC_KEY` độc lập, không có JWKS_URL, là chế độ test/dev
+với ma trận cục bộ. Môi trường nhiều service cần JWKS_URL để nhận thay đổi; không có biến mới.
+
+Decision chưa có adapter bus Node nên đọc trực tiếp snapshot từ chủ, không đọc database khác.
+Các service Node nhận `permissions.changed`; cả hai đường dùng cùng ma trận có phiên bản.
+
+Kiểm tra local/CI: `mypy --follow-imports=skip --ignore-missing-imports app`,
+`ruff check app tests`, `ruff format --check app tests`, `pytest -q`.
+`tests/test_runtime_permissions.py` kiểm thay đổi/reset không restart, timeout, dữ liệu sai,
+maxScope và 401/403 từ identity. Kiểu được kiểm cho toàn bộ app; thư viện ngoài được bỏ qua.

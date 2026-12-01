@@ -2,6 +2,7 @@
 
 import time
 
+import httpx
 import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -116,7 +117,17 @@ def test_an_unknown_key_id_fetches_the_jwks(keys, monkeypatch):
 
     monkeypatch.delenv("JWT_PUBLIC_KEY")
     monkeypatch.setenv("JWKS_URL", "http://identity.test/api/v1/.well-known/jwks.json")
-    monkeypatch.setattr(auth.httpx, "get", lambda url, timeout: Answer())
+
+    def answer(url, timeout, headers=None):
+        if url.endswith("/permissions/effective"):
+            return httpx.Response(
+                200,
+                request=httpx.Request("GET", url),
+                json={"data": {"version": 0, "maxScope": {"AUDITOR": "all"}, "modules": []}},
+            )
+        return Answer()
+
+    monkeypatch.setattr(auth.httpx, "get", answer)
     auth.reset_keys()
     signed = jwt.encode(
         {
