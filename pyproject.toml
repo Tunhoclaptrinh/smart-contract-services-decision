@@ -10,6 +10,7 @@ dependencies = [
   "httpx>=0.27",
   "psycopg[binary]>=3.2",
   "tzdata>=2024.1",
+  "aio-pika>=9,<10",
 ]
 
 [project.optional-dependencies]
@@ -20,7 +21,7 @@ include = ["app*", "engine*"]
 
 [tool.setuptools.package-data]
 engine = ["policy/*.json", "rule_language.json"]
-app = ["domain/rule_sets/*.json"]
+app = ["domain/rule_sets/*.json", "domain/migrations/*.sql"]
 
 [tool.ruff]
 line-length = 100

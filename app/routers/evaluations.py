@@ -1,4 +1,4 @@
-"""Authenticated, stateless POST /evaluations; persistence is deferred to stage 3."""
+"""Authenticated evaluations and organization-scoped decision queries."""
 
 from functools import lru_cache
 
@@ -7,11 +7,16 @@ from fastapi import APIRouter, Depends, Request
 from app.auth import Actor, require
 from app.domain.evaluation import evaluate_bundle
 from app.domain.facts import EvaluationRequest
+from app.domain.persistence import organization, persist_evaluation
 from app.domain.rule_sets import FileRuleSetStore, RuleSetStore
+from app.domain.runtime import evaluation_repository, lifespan
+from app.domain.storage import DecisionNotFound, EvaluationRepository, StorageUnavailable
+from app.errors import Problem
 from app.main import ok
 
-router = APIRouter(prefix="/api/v1", tags=["evaluations"])
+router = APIRouter(prefix="/api/v1", tags=["evaluations"], lifespan=lifespan)
 evaluate_permission = require("engine:evaluate")
+read_permission = require("engine:read")
 
 
 @lru_cache(maxsize=1)
@@ -29,5 +34,54 @@ def evaluate_milestone(
     request: Request,
     who: Actor = Depends(evaluate_permission),
     store: RuleSetStore = Depends(rule_set_store),
+    repository: EvaluationRepository = Depends(evaluation_repository),
 ):
-    return ok(request, evaluate_bundle(body, store))
+    result = evaluate_bundle(body, store)
+    if not body.dryRun:
+        try:
+            result = persist_evaluation(result, body, who, request.state.request_id, repository)
+        except DecisionNotFound as exc:
+            raise Problem(404, "DECISION_NOT_FOUND") from exc
+        except StorageUnavailable as exc:
+            raise Problem(503, "STORAGE_UNAVAILABLE") from exc
+    return ok(request, result)
+
+
+@router.get(
+    "/decisions/{milestoneId}",
+    operation_id="getLatestDecision",
+    openapi_extra={"x-permission": "engine:read"},
+)
+def latest_decision(
+    milestoneId: str,
+    request: Request,
+    who: Actor = Depends(read_permission),
+    repository: EvaluationRepository = Depends(evaluation_repository),
+):
+    try:
+        result = repository.latest(milestoneId, organization(who))
+    except StorageUnavailable as exc:
+        raise Problem(503, "STORAGE_UNAVAILABLE") from exc
+    if result is None:
+        raise Problem(404, "DECISION_NOT_FOUND")
+    return ok(request, result)
+
+
+@router.get(
+    "/decisions/{milestoneId}/trace",
+    operation_id="getLatestDecisionTrace",
+    openapi_extra={"x-permission": "engine:read"},
+)
+def latest_decision_trace(
+    milestoneId: str,
+    request: Request,
+    who: Actor = Depends(read_permission),
+    repository: EvaluationRepository = Depends(evaluation_repository),
+):
+    try:
+        result = repository.latest_trace(milestoneId, organization(who))
+    except StorageUnavailable as exc:
+        raise Problem(503, "STORAGE_UNAVAILABLE") from exc
+    if result is None:
+        raise Problem(404, "DECISION_NOT_FOUND")
+    return ok(request, result)
