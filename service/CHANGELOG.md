@@ -1,5 +1,15 @@
 # Changelog — decision
 
+## 0.5.0 — Quản lý bộ luật (3b)
+
+- rule_sets có migration riêng và seed chuẩn PUBLISHED idempotent, giữ nguyên hashes/scopes.
+- DatabaseRuleSetStore thay tra file khi chấm; cache chỉ các phiên bản PUBLISHED bất biến từ DB.
+- GET /rule-sets (engine:read), POST tạo DRAFT và POST /{id}/publish (engine:datasets tạm).
+- DTO strict, engine compiler/safety kiểm lúc tạo và kiểm lại trong transaction công bố.
+- RULE_SET_INVALID 422 theo trường; RULE_VERSION_UNSAFE, immutable hoặc trùng draft trả 409.
+- Công bố + outbox rule_set.published atomic; concurrency chỉ một event; seed không phát.
+- Giữ lỗi tra cứu, kết quả golden, engine, quyền nền và các x-pending còn lại.
+
 ## 0.4.0 — Lưu và truy vấn quyết định (3a)
 
 - POST /evaluations thường trả persisted:true và evaluationId; dry run giữ không ghi/phát.

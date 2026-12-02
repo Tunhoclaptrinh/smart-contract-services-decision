@@ -13,7 +13,7 @@
 
 | Tệp | Trách nhiệm |
 | --- | --- |
-| app/main.py, auth.py, errors.py, db.py | Chassis khởi động, RS256/JWKS, quyền runtime, RFC 9457, health; không sửa ở 3a |
+| app/main.py, auth.py, errors.py, db.py | Chassis khởi động, RS256/JWKS, quyền runtime, RFC 9457, health; không sửa ở giai đoạn 3 |
 | app/config.py | Cấu hình cũ, thêm BUS_URL và OUTBOX_INTERVAL_MS=1000 bắt buộc cho relay |
 | engine/ | Engine thuần; D2/D3/D4 và MAX_CONTRACT_VND không đổi |
 | app/domain/facts.py, evaluation.py | DTO strict và adapter dữ kiện đầy đủ, WORKFLOW, tiền/hashes/confidence; không gọi execution |
@@ -22,9 +22,12 @@
 | app/domain/migrations/001_evaluation_store.sql | Migration riêng, idempotent, Identifier cho schema, chạy khi khởi động |
 | app/domain/outbox.py | aio-pika publisher confirms có deadline; relay retry/tắt gọn, không chạy khi thiếu BUS_URL |
 | app/domain/runtime.py | Tài nguyên mỗi app; lifecycle của router đã có, không sửa lifecycle chassis |
-| app/domain/rule_sets.py, rule_sets/standard.json | FileRuleSetStore cho 3a, luật mẫu viết tay 1.0.0; quản lý DB/API thuộc 3b |
+| app/domain/rule_sets.py, rule_sets/standard.json | FileRuleSetStore chỉ seed một lần; DatabaseRuleSetStore đọc DB/cache bản immutable, giữ hash chuẩn cũ |
+| app/domain/rule_management.py, app/routers/rule_sets.py | DTO strict, compiler/safety, catalog draft/publish với quyền engine:datasets tạm |
+| app/domain/migrations/002_rule_sets.sql | Bảng rule_sets khóa id/version; DRAFT/PUBLISHED |
 | app/routers/evaluations.py | POST chấm/lưu; GET latest và trace, require theo ma trận hiện hành |
 | tests/test_storage.py, test_persistence_api.py, test_outbox.py | Cùng contract cho memory/PG17 thật, rollback, concurrency, tenant scope, event schema, relay lifecycle |
+| tests/test_rule_sets_api.py | Memory/PG: seed/hash, DTO/OpenAPI, compiler/safety, quyền, immutable, publish atomic/concurrent và khởi động lại |
 | tests/schemas/event-envelope.v1.json | Bản nguyên văn schema v1 từ repo cha để CI riêng service vẫn kiểm được phong bì |
 
 ## Dữ liệu sở hữu
@@ -34,6 +37,7 @@
 | evaluations | UUID, milestone/contract/org, rule set ID/version/hash, facts/decision hashes, decision, tiền text nguyên đồng, legalWarning, confidence, factsJson/resultJson, createdAt, actor |
 | traces | evaluationId FK, trace jsonb; ghi cùng evaluation |
 | outbox | UUID sự kiện, event jsonb, attempts, sentAt; không xoá bản đã gửi |
+| rule_sets | id/version PK, status DRAFT/PUBLISHED, sha256, scopes jsonb, createdAt, publishedAt; published bất biến |
 
 Unique evaluations(ruleSetId,ruleSetVersion,factsSha256), index (milestoneId,createdAt DESC).
 Transaction INSERT ON CONFLICT trả bản gốc; không tạo trace/outbox thứ hai. Org của bản gốc khác
@@ -47,10 +51,13 @@ kho bền vững. Migrations không phụ thuộc Data Pack hoặc schema của 
 | POST /evaluations | engine:evaluate | Mặc định/false lưu atomic, persisted:true + evaluationId; dryRun:true không ghi/phát; 400/422 facts/luật, 403 thiếu org, 404 replay khác org, 503 STORAGE_UNAVAILABLE |
 | GET /decisions/{milestoneId} | engine:read | Kết quả mới nhất của org, 404 DECISION_NOT_FOUND |
 | GET /decisions/{milestoneId}/trace | engine:read | Trace của đúng bản mới nhất, cùng lọc org và 404 |
+| GET /rule-sets | engine:read | Catalog chung; đầy đủ phiên bản/scopes |
+| POST /rule-sets | engine:datasets | Tạo DRAFT sau compile/safety; strict DTO 400, RULE_SET_INVALID 422, trùng version 409 |
+| POST /rule-sets/{id}/publish | engine:datasets | Compile/safety lại; cập nhật + outbox atomic, unsafe/immutable 409, thiếu version 422 |
 | GET /health, /whoami | công khai / đăng nhập | Khung sẵn có, health 503 khi DB lỗi |
 
 ADMIN_AUDITOR có grant org hiện hành nên không đọc chéo tổ chức. Không sửa permissions.json hay
-mở quyền qua tên role. Các GET/POST/publish rule-sets thuộc PR 3b riêng, chưa có ở 3a.
+mở quyền qua tên role. engine:datasets là quyền ghi tạm đã duyệt; cần quyền riêng thì bổ sung ở repo cha.
 
 ## Sự kiện
 
@@ -58,8 +65,10 @@ mở quyền qua tên role. Các GET/POST/publish rule-sets thuộc PR 3b riêng
 | --- | --- |
 | decision.made v1 | Cùng evaluation + trace; source decision, subject evaluations/evaluationId, actor người gọi đầu, org từ token, requestId; data milestoneId/evaluationId/decision/payableVnd/penaltyVnd/ruleSetVersion/recipientIds |
 
+| rule_set.published v1 | Cùng cập nhật PUBLISHED; source decision, subject rule-sets/id, actor/org/requestId; data ruleSetId/version, không recipientIds |
+
 RecipientIds hiện [] vì facts không có trường user ID người nhận; không suy mã tổ chức hoặc party
-thành user ID. Không phát sự kiện cho dry run hoặc replay. rule_set.published thuộc 3b.
+thành user ID. Không phát sự kiện cho dry run, replay hoặc seed luật chuẩn.
 
 Relay aio-pika lên scw.events (topic/durable), routing key type, message persistent, publisher confirms;
 chỉ đánh sentAt khi broker nhận. Lỗi tăng attempts và retry sau OUTBOX_INTERVAL_MS, không làm POST
@@ -74,6 +83,11 @@ lô; delivery at-least-once, consumer dedupe theo event ID khi crash ở cửa s
 - Engine tiền/quyết định, CONDITION_INVALID, WORKFLOW và trần kỹ thuật giữ nguyên; không dùng web
   để suy quyết định, không gọi ngược execution. decisionSha256 của bản lưu thêm evaluationId đúng spec.
 - Dry run không dùng evaluation storage, không có ID; thiếu org vẫn được chấm thử như trước.
+- rule_sets seed idempotent từ luật mẫu trong repo, không Data Pack; bản cũ giữ nguyên sha256/scopes.
+- Compiler và safety engine dùng nguyên; unsafe draft 422, publish unsafe 409 RULE_VERSION_UNSAFE.
+- Publish dùng row lock, trạng thái + outbox một transaction; published không sửa hoặc công bố lại.
+- Catalog dùng chung vì bảng không có org; engine:datasets tạm cho ghi, engine:read cho đọc.
+- Cache chỉ bản PUBLISHED immutable từ DB; preload khi khởi động, cache miss tra DB, không cache draft.
 - Giữ x-pending còn lại (đặc biệt danh tính service-to-service execution); không tự phát loại token mới.
 
 ## Cải tiến so với bản cũ
@@ -82,7 +96,8 @@ Tách engine thuần khỏi lưu trữ, thay giao dịch/bus của ứng dụng 
 transactional outbox Python theo phong bì chung. Replay có unique key ở DB, kiểm cạnh tranh và lỗi
 rollback thật trên Postgres. Hai backend chạy cùng test contract. Relay có xác nhận và thời hạn gửi,
 không chặn transaction HTTP bởi broker. Migrations đóng gói trong app và lifecycle router nên phần
-nền giữ nguyên. Ma trận quyền đồng bộ/runtime tiếp tục hoạt động như chassis hiện hành.
+nền giữ nguyên. Quản lý luật chuyển từ file sang kho có phiên bản, seed không ghi đè, compile/safety
+ở cả tạo và công bố, có outbox riêng khi publish. Ma trận quyền đồng bộ/runtime tiếp tục hoạt động như chassis hiện hành.
 
 ## Kiểm tra
 

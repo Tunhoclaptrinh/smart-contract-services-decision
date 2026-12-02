@@ -1,27 +1,26 @@
 """Authenticated evaluations and organization-scoped decision queries."""
 
-from functools import lru_cache
-
 from fastapi import APIRouter, Depends, Request
 
 from app.auth import Actor, require
 from app.domain.evaluation import evaluate_bundle
 from app.domain.facts import EvaluationRequest
 from app.domain.persistence import organization, persist_evaluation
-from app.domain.rule_sets import FileRuleSetStore, RuleSetStore
-from app.domain.runtime import evaluation_repository, lifespan
+from app.domain.rule_sets import DatabaseRuleSetStore, RuleSetStore
+from app.domain.runtime import evaluation_repository, lifespan, runtime_for
 from app.domain.storage import DecisionNotFound, EvaluationRepository, StorageUnavailable
 from app.errors import Problem
 from app.main import ok
+
+from .rule_sets import router as rule_sets_router
 
 router = APIRouter(prefix="/api/v1", tags=["evaluations"], lifespan=lifespan)
 evaluate_permission = require("engine:evaluate")
 read_permission = require("engine:read")
 
 
-@lru_cache(maxsize=1)
-def rule_set_store() -> FileRuleSetStore:
-    return FileRuleSetStore()
+def rule_set_store(request: Request) -> DatabaseRuleSetStore:
+    return runtime_for(request.app).rule_sets
 
 
 @router.post(
@@ -36,14 +35,14 @@ def evaluate_milestone(
     store: RuleSetStore = Depends(rule_set_store),
     repository: EvaluationRepository = Depends(evaluation_repository),
 ):
-    result = evaluate_bundle(body, store)
-    if not body.dryRun:
-        try:
+    try:
+        result = evaluate_bundle(body, store)
+        if not body.dryRun:
             result = persist_evaluation(result, body, who, request.state.request_id, repository)
-        except DecisionNotFound as exc:
-            raise Problem(404, "DECISION_NOT_FOUND") from exc
-        except StorageUnavailable as exc:
-            raise Problem(503, "STORAGE_UNAVAILABLE") from exc
+    except DecisionNotFound as exc:
+        raise Problem(404, "DECISION_NOT_FOUND") from exc
+    except StorageUnavailable as exc:
+        raise Problem(503, "STORAGE_UNAVAILABLE") from exc
     return ok(request, result)
 
 
@@ -85,3 +84,6 @@ def latest_decision_trace(
     if result is None:
         raise Problem(404, "DECISION_NOT_FOUND")
     return ok(request, result)
+
+
+router.include_router(rule_sets_router)
