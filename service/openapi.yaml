@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: decision
-  version: 0.3.0
+  version: 0.4.0
   description: >
     With JWKS_URL configured, authenticated requests read the current identity permission matrix;
     invalid or unavailable snapshots return 503 PERMISSIONS_UNAVAILABLE.
@@ -12,13 +12,13 @@ info:
     policy and engine build give the same decision (§ "Reproducibility" of each schema).
 
 
-    **Status: stage 2, stateless evaluations; review by TV4**. BTL-2026-v1 settles D2 (whole VND,
+    **Status: stage 3a, atomic persistence, decision queries and transactional outbox.** BTL-2026-v1 settles D2 (whole VND,
     integer-ratio arithmetic, one final HALF_UP penalty rounding), D3 (CONDITION_INVALID holds),
     and D4 (Vietnamese calendar dates; HTTP timestamps require explicit offsets). Preserved MS0020
     examples are archival: their version, offset-free timestamps and legacy response fields are
     not normative for the current schema. The approved
     WORKFLOW profile enforces buyer-side dispute resolution (BR-B09). Pending LEAD/TV4 items
-    remain explicit. Stage 3 adds storage/outbox only after stages 1 and 2 merge.
+    unrelated to approved persistence/deduplication remain explicit.
 
 
     Conventions shared with the other services: success bodies are `{ success: true, data,
@@ -60,24 +60,24 @@ paths:
         them from its own rule-set store by `ruleSet` and `milestone.ruleScope`.
 
 
-        Temporary stage-2 contract approved by LEAD: both normal and dry-run requests evaluate
-        without storage or publication, return `persisted: false` and omit `evaluationId`.
-        Execution must treat absence of `evaluationId` as not stored. Stage 3 will persist and
-        publish normal evaluations (`persisted: true`, with `evaluationId`); dry runs always remain
-        unpersisted. No evaluation id is fabricated in stage 2.
+        With dryRun true, return persisted false without evaluationId and do not write or enqueue.
+        Otherwise one transaction stores the evaluation, trace and decision.made outbox row;
+        return persisted true and evaluationId. Broker outages do not fail this transaction.
+        Replaying the same (ruleSet.id, ruleSet.version, factsSha256) returns the exact stored
+        evaluation, with its original id, evaluatedAt and hashes, and enqueues no second event.
+        Records belong to the caller's organization claim. Cross-organization replay returns
+        DECISION_NOT_FOUND (404), preserving BR-A01 without changing the global unique key.
 
 
-        Re-sending an identical bundle (same `factsSha256`) under the same rule-set version, policy
-        and engine build gives the same decision. Whether the stored evaluation is then reused
-        instead of stored again is pending approval (`x-pending: LEAD, TV4`); no 409 is defined for
-        it because re-evaluating a milestone is the normal flow.
+        Reuse of an identical stored fact bundle is approved by LEAD/TV4. New fact hashes create
+        new evaluations; the prior versions remain available in service-owned storage. Dry runs
+        continue to compute without storage and without reusing a persisted evaluation id.
 
 
         A rule that cannot be evaluated does not fail the request: the engine falls back as its
         policy says and reports it in `selection` and `trace.rules[].outcome = FAILED`.
       x-permission: engine:evaluate
-      x-pending: [LEAD, STAGE3_PERSISTENCE]
-      x-stage3-pending: "Persist normal evaluations and emit decision.made through the approved outbox; persisted is false until then."
+      x-pending: [LEAD]
       x-pending-notes:
         - "LEAD: identity of execution when it calls this route (service-to-service token); today only user tokens carry engine:evaluate (CONTRACT_OWNER, FINANCE_APPROVER, ADMIN_AUDITOR)."
       requestBody:
@@ -298,14 +298,75 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
-        "503":
-          description: >
-            `PERMISSIONS_UNAVAILABLE` when the identity permission snapshot cannot be read, or
-            `CONFIGURATION_INVALID` when MAX_CONTRACT_VND is non-positive. Stage 2 does not depend
-            on database availability and never claims an evaluation was stored.
+        "404":
+          description: "DECISION_NOT_FOUND for a replay of an identical fact key owned by another organization (BR-A01)."
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "503":
+          description: >
+            `PERMISSIONS_UNAVAILABLE` when the identity permission snapshot cannot be read, or
+            `CONFIGURATION_INVALID` when MAX_CONTRACT_VND is non-positive, or STORAGE_UNAVAILABLE
+            when a configured database transaction fails. A dry run uses no evaluation storage.
+            Broker delivery is asynchronous and does not change a successful write response.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
+  /decisions/{milestoneId}:
+    get:
+      operationId: getLatestDecision
+      summary: Read the latest stored evaluation of a milestone
+      x-permission: engine:read
+      description: >
+        Reads only the caller organization, including ADMIN_AUDITOR whose current grant is org.
+        Newest means createdAt descending, then id for ties. Returns the same Evaluation data shape
+        as POST. Missing or out-of-organization records return the same 404.
+      parameters:
+        - { in: path, name: milestoneId, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Latest stored evaluation
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Envelope" }
+                  - { type: object, properties: { data: { $ref: "#/components/schemas/Evaluation" } } }
+        "401": { description: AUTHENTICATION_REQUIRED or INVALID_SESSION }
+        "403": { description: PERMISSION_DENIED }
+        "404":
+          description: DECISION_NOT_FOUND
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "503": { description: STORAGE_UNAVAILABLE or PERMISSIONS_UNAVAILABLE }
+
+  /decisions/{milestoneId}/trace:
+    get:
+      operationId: getLatestDecisionTrace
+      summary: Read the trace of the latest stored evaluation
+      x-permission: engine:read
+      description: Same organization filter and ordering as the decision endpoint; no fallback to an older trace.
+      parameters:
+        - { in: path, name: milestoneId, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Stored trace
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Envelope" }
+                  - { type: object, properties: { data: { $ref: "#/components/schemas/EvaluationTrace" } } }
+        "401": { description: AUTHENTICATION_REQUIRED or INVALID_SESSION }
+        "403": { description: PERMISSION_DENIED }
+        "404":
+          description: DECISION_NOT_FOUND
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "503": { description: STORAGE_UNAVAILABLE or PERMISSIONS_UNAVAILABLE }
 
 components:
   securitySchemes:
@@ -614,6 +675,10 @@ components:
 
     Evaluation:
       type: object
+      allOf:
+        - if: { properties: { dryRun: { const: false } }, required: [dryRun] }
+          then: { required: [evaluationId], properties: { persisted: { const: true } } }
+          else: { not: { required: [evaluationId] }, properties: { persisted: { const: false } } }
       description: The decision of one milestone, its amounts, the facts behind it and the trace.
       required: [dryRun, milestoneId, contractId, evaluatedAt, decision, paysOut, reasonCode, ruleId,
                  milestoneStatus, selection, amounts, facts, trace, reproducibility, persisted, confidence]
@@ -621,11 +686,10 @@ components:
         evaluationId:
           type: string
           format: uuid
-          description: Id of the stored evaluation. Absent in all stage-2 responses and on every dry run.
+          description: Stored evaluation id. Present for normal requests; absent on every dry run.
         persisted:
           type: boolean
-          description: "Always false in stage 2. Stage 3 normal evaluations return true with evaluationId; dry runs remain false."
-          x-pending: [STAGE3_PERSISTENCE]
+          description: "True for stored normal evaluations, including idempotent replays; false only for dry runs."
         dryRun: { type: boolean }
         legalWarning:
           type: boolean

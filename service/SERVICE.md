@@ -1,133 +1,92 @@
-# Service `decision`
+# Service decision
 
-Thẻ của service: AI và người đọc tệp này trước khi sửa mã. Chủ service cập nhật nó trong cùng commit
-với mã.
-
-## Thông tin
-
-| | |
+| Thuộc tính | Giá trị |
 | --- | --- |
-| Chủ | TV5 (điền tên, tài khoản GitHub) |
-| Cổng mặc định | 3006 (`API_PORT`; trong compose là 3000) |
-| Database | `decision` (tài khoản `decision`, `infra/postgres-init.sql` của repo cha) |
-| Gọi qua gateway | `/api/v1/evaluations`, `/api/v1/decisions`, `/api/v1/rule-sets` |
-| Ngôn ngữ | Python 3.12, FastAPI; engine thay được sau hợp đồng API |
-| Thẻ nhiệm vụ | `../btl-backend/docs/nhiem-vu/TV5.md` |
+| Chủ | TV5 |
+| Cổng | 3006, API_PORT/PORT; image dùng 3000 |
+| Ngôn ngữ | Python 3.12 / FastAPI |
+| Database/schema | DATABASE_URL; PG_SCHEMA mặc định decision |
+| Gateway | /api/v1/evaluations, /decisions, /rule-sets (đã có, không sửa) |
+| Hợp đồng | openapi.yaml |
 
 ## Sơ đồ mã
 
-| Tệp | Làm gì |
+| Tệp | Trách nhiệm |
 | --- | --- |
-| `app/main.py` | Khởi động: tiền tố `/api/v1`, `x-request-id`, CORS, `/health` có kiểm database, phong bì `ok()`; nơi gắn router của service |
-| `app/auth.py` | Kiểm token RS256; nếu có JWKS_URL, actor lấy quyền hiện hành từ identity cho mỗi request (không dùng quyền cũ của token), lỗi nguồn quyền trả 503 |
-| `app/errors.py` | Lỗi RFC 9457 problem+json, `Problem(status, code)`, lỗi theo trường từ kiểm body |
-| `app/db.py` | Kết nối PostgreSQL, `ping()` |
-| `app/config.py` | Biến môi trường |
-| `contracts/permissions.json` | Bản sao ma trận quyền của repo cha (`scripts/sync_contracts.py`) |
-| `tests/test_template.py` | Khung chung: health, phong bì, 401/404 problem, token đúng, giả, hết hạn, HS256, JWKS khi khoá xoay vòng, 400 theo trường |
+| app/main.py, auth.py, errors.py, db.py | Chassis khởi động, RS256/JWKS, quyền runtime, RFC 9457, health; không sửa ở 3a |
+| app/config.py | Cấu hình cũ, thêm BUS_URL và OUTBOX_INTERVAL_MS=1000 bắt buộc cho relay |
+| engine/ | Engine thuần; D2/D3/D4 và MAX_CONTRACT_VND không đổi |
+| app/domain/facts.py, evaluation.py | DTO strict và adapter dữ kiện đầy đủ, WORKFLOW, tiền/hashes/confidence; không gọi execution |
+| app/domain/persistence.py | evaluationId, decision hash gồm ID, actor và phong bì decision.made |
+| app/domain/storage.py | Hai kho Memory/PostgreSQL, transaction ba bảng, unique key, đọc theo tổ chức và relay có khoá |
+| app/domain/migrations/001_evaluation_store.sql | Migration riêng, idempotent, Identifier cho schema, chạy khi khởi động |
+| app/domain/outbox.py | aio-pika publisher confirms có deadline; relay retry/tắt gọn, không chạy khi thiếu BUS_URL |
+| app/domain/runtime.py | Tài nguyên mỗi app; lifecycle của router đã có, không sửa lifecycle chassis |
+| app/domain/rule_sets.py, rule_sets/standard.json | FileRuleSetStore cho 3a, luật mẫu viết tay 1.0.0; quản lý DB/API thuộc 3b |
+| app/routers/evaluations.py | POST chấm/lưu; GET latest và trace, require theo ma trận hiện hành |
+| tests/test_storage.py, test_persistence_api.py, test_outbox.py | Cùng contract cho memory/PG17 thật, rollback, concurrency, tenant scope, event schema, relay lifecycle |
+| tests/schemas/event-envelope.v1.json | Bản nguyên văn schema v1 từ repo cha để CI riêng service vẫn kiểm được phong bì |
 
-## Dữ liệu sở hữu (dự kiến, `PHAN_TICH_THIET_KE.md` §3)
+## Dữ liệu sở hữu
 
-| Bảng | Ý nghĩa |
+| Bảng | Nội dung / bất biến |
 | --- | --- |
-| rule-sets | Bộ luật có phiên bản, trạng thái nháp/công bố |
-| evaluations | Mỗi lần chấm: mốc, phiên bản luật, mã băm gói dữ kiện, quyết định, số tiền |
-| traces | Vết luật của từng lần chấm |
-| engine-runs | Lần chạy theo lô (chấm lại khi công bố luật, kiểm chứng trên dữ liệu mẫu) |
+| evaluations | UUID, milestone/contract/org, rule set ID/version/hash, facts/decision hashes, decision, tiền text nguyên đồng, legalWarning, confidence, factsJson/resultJson, createdAt, actor |
+| traces | evaluationId FK, trace jsonb; ghi cùng evaluation |
+| outbox | UUID sự kiện, event jsonb, attempts, sentAt; không xoá bản đã gửi |
 
-## Endpoint (dự kiến, `PHAN_TICH_THIET_KE.md` §6; `openapi.yaml` là bản chi tiết)
+Unique evaluations(ruleSetId,ruleSetVersion,factsSha256), index (milestoneId,createdAt DESC).
+Transaction INSERT ON CONFLICT trả bản gốc; không tạo trace/outbox thứ hai. Org của bản gốc khác
+caller thì 404. Kho nhớ dùng cùng key và transaction staging, tồn tại theo process; PostgreSQL là
+kho bền vững. Migrations không phụ thuộc Data Pack hoặc schema của service khác.
 
-| Phương thức, đường dẫn | Quyền | Lỗi nghiệp vụ |
+## Endpoint đã có
+
+| Phương thức / đường dẫn | Quyền | Hành vi / lỗi |
 | --- | --- | --- |
-| `POST /evaluations` (một mốc, `dryRun`) | service execution, người duyệt | 422 `INVALID_FACTS` |
-| `GET /decisions/{milestoneId}`, `GET /decisions/{milestoneId}/trace` | thành viên hợp đồng | 404 |
-| `GET /rule-sets`, `POST /rule-sets`, `POST /rule-sets/{id}/publish` | quản trị bộ luật | 422 `RULE_SET_INVALID`, 409 `RULE_VERSION_UNSAFE` |
-| `GET /health`, `GET /whoami` (mẫu, bỏ khi có route thật) | công khai / đã đăng nhập | 503 `STORAGE_UNAVAILABLE` |
+| POST /evaluations | engine:evaluate | Mặc định/false lưu atomic, persisted:true + evaluationId; dryRun:true không ghi/phát; 400/422 facts/luật, 403 thiếu org, 404 replay khác org, 503 STORAGE_UNAVAILABLE |
+| GET /decisions/{milestoneId} | engine:read | Kết quả mới nhất của org, 404 DECISION_NOT_FOUND |
+| GET /decisions/{milestoneId}/trace | engine:read | Trace của đúng bản mới nhất, cùng lọc org và 404 |
+| GET /health, /whoami | công khai / đăng nhập | Khung sẵn có, health 503 khi DB lỗi |
+
+ADMIN_AUDITOR có grant org hiện hành nên không đọc chéo tổ chức. Không sửa permissions.json hay
+mở quyền qua tên role. Các GET/POST/publish rule-sets thuộc PR 3b riêng, chưa có ở 3a.
 
 ## Sự kiện
 
-| Phát | Nhận |
+| Loại | Transaction / dữ liệu |
 | --- | --- |
-| `decision.made`, `rule_set.published` | — (execution đẩy chấm lại theo lô qua hàng đợi) |
+| decision.made v1 | Cùng evaluation + trace; source decision, subject evaluations/evaluationId, actor người gọi đầu, org từ token, requestId; data milestoneId/evaluationId/decision/payableVnd/penaltyVnd/ruleSetVersion/recipientIds |
 
-## Nguồn mã cũ
+RecipientIds hiện [] vì facts không có trường user ID người nhận; không suy mã tổ chức hoặc party
+thành user ID. Không phát sự kiện cho dry run hoặc replay. rule_set.published thuộc 3b.
 
-Xem `../btl-backend/docs/nhiem-vu/TV5.md` mục "Mã cũ để xem và chuyển".
+Relay aio-pika lên scw.events (topic/durable), routing key type, message persistent, publisher confirms;
+chỉ đánh sentAt khi broker nhận. Lỗi tăng attempts và retry sau OUTBOX_INTERVAL_MS, không làm POST
+thất bại. Relay dừng/đóng connection khi ứng dụng tắt. Khoá PostgreSQL tránh hai publisher xử lý cùng
+lô; delivery at-least-once, consumer dedupe theo event ID khi crash ở cửa sổ broker ACK/DB commit.
 
 ## Rà soát nghiệp vụ
 
+- BR-A01: lọc org trong SQL/kho nhớ; latest + trace cùng thứ tự; không lộ bản khác org qua replay.
+- Evaluation, trace và outbox cùng transaction; lỗi ở bất kỳ bước nào không để bản ghi một phần.
+- Dedupe chỉ theo key đã duyệt, trả nguyên kết quả/hash/evaluatedAt/ID cũ, không thay actor/sự kiện.
+- Engine tiền/quyết định, CONDITION_INVALID, WORKFLOW và trần kỹ thuật giữ nguyên; không dùng web
+  để suy quyết định, không gọi ngược execution. decisionSha256 của bản lưu thêm evaluationId đúng spec.
+- Dry run không dùng evaluation storage, không có ID; thiếu org vẫn được chấm thử như trước.
+- Giữ x-pending còn lại (đặc biệt danh tính service-to-service execution); không tự phát loại token mới.
+
 ## Cải tiến so với bản cũ
 
-## Đồng bộ quyền lúc chạy (P3)
+Tách engine thuần khỏi lưu trữ, thay giao dịch/bus của ứng dụng nguồn bằng kho riêng service và
+transactional outbox Python theo phong bì chung. Replay có unique key ở DB, kiểm cạnh tranh và lỗi
+rollback thật trên Postgres. Hai backend chạy cùng test contract. Relay có xác nhận và thời hạn gửi,
+không chặn transaction HTTP bởi broker. Migrations đóng gói trong app và lifecycle router nên phần
+nền giữ nguyên. Ma trận quyền đồng bộ/runtime tiếp tục hoạt động như chassis hiện hành.
 
-Khi có `JWKS_URL` (như compose), `actor()` lấy `/permissions/effective` cùng gốc `/api/v1`
-của identity bằng Authorization của người gọi, timeout 2 giây. `runtime_permissions` kiểm version,
-scope và maxScope trước khi tạo danh sách quyền; không lưu token, không log token, không dùng
-bản sao tĩnh thay thế khi identity lỗi. `require()` vì vậy nhận quyền mới ở request kế tiếp.
-401/403 từ identity giữ nguyên trạng thái từ chối; mất kết nối hoặc dữ liệu sai trả RFC 9457
-503 `PERMISSIONS_UNAVAILABLE`. Dùng `JWT_PUBLIC_KEY` độc lập, không có JWKS_URL, là chế độ test/dev
-với ma trận cục bộ. Môi trường nhiều service cần JWKS_URL để nhận thay đổi; không có biến mới.
+## Kiểm tra
 
-Decision chưa có adapter bus Node nên đọc trực tiếp snapshot từ chủ, không đọc database khác.
-Các service Node nhận `permissions.changed`; cả hai đường dùng cùng ma trận có phiên bản.
-
-Kiểm tra local/CI: `mypy --follow-imports=skip --ignore-missing-imports app`,
-`ruff check app tests`, `ruff format --check app tests`, `pytest -q`.
-`tests/test_runtime_permissions.py` kiểm thay đổi/reset không restart, timeout, dữ liệu sai,
-maxScope và 401/403 từ identity. Kiểu được kiểm cho toàn bộ app; thư viện ngoài được bỏ qua.
-
-## Giai đoạn 1 — engine thuần (BTL-2026-v1)
-
-Engine nằm ở `engine/`, đủ các bước nguồn; chưa phơi endpoint ở PR này, chưa lưu DB hoặc phát bus.
-Bảng file, phạm vi sửa và kiểm tra: [PR_ENGINE_1.md](PR_ENGINE_1.md). Không sửa gateway hoặc repo khác.
-
-Quyết định mới của nhóm trưởng được ưu tiên hơn các ghi chú D4 làm tròn cũ trong OpenAPI:
-D2 dùng VND nguyên, phân bổ floor/dồn dư mốc cuối, phạt HALF_UP đúng một lần ở cuối; D3 điều kiện
-không hợp lệ HOLD/CONDITION_INVALID; D4 ngày theo Asia/Ho_Chi_Minh, legacy không offset là giờ Việt Nam.
-Engine nhận trần kỹ thuật từ caller; cấu hình được duyệt `MAX_CONTRACT_VND=100000000000` ở
-`app/config.py` không phải mức pháp lý. Tiền phải trả không vượt planned của mốc, không âm. Trần phạt
-hợp đồng trên 8% vẫn được chấm, thêm cờ legalWarning. Không lấy dữ kiện từ execution trong lúc chấm.
-
-Giữ tên module/hàm/comment nguồn theo yêu cầu chuyển engine. Các tên biến `_vnd_mn` nay nhận VND;
-loader Data Pack ngoài repo đổi đơn vị riêng. Arithmetic tiền dùng tỷ số nguyên chính xác, không float;
-Decimal nguyên chỉ là dạng biên để giữ tương thích các chốt. Policy mặc định có quantum 1, HALF_UP.
-Profiles/switches nguồn được giữ cho kiểm hồi quy; API sản phẩm không cho caller tự chọn chúng.
-Việc chọn profile chạy thật còn là câu hỏi LEAD trong hợp đồng API, chưa tự chốt ở giai đoạn 1.
-
-OpenAPI chưa được đổi schema trong PR engine thuần, ví dụ MS0020 giữ nguyên. Các chỗ phải chốt
-khi nối HTTP (dryRun:false trước persistence, rawPenaltyVnd, profile, service identity và tái dùng
-hash) được ghi ở PR_ENGINE_1.md. Quyền engine:evaluate đã có trong permissions.json, không cần sửa
-hoặc tự ghi đè ma trận. Gắn router tối thiểu trong main.py đã được duyệt cho giai đoạn 2, không làm
-sớm ở PR này. Dockerfile hiện chỉ COPY app/contracts; cần nhóm trưởng bổ sung COPY engine trước
-khi đưa adapter HTTP vào image; không sửa Dockerfile trong PR feature này.
-
-Golden dùng DATAPACK_DIR ngoài repo; thiếu biến thì SKIP. README có lệnh chạy, cách đổi trần và
-phân biệt số tiền nội bộ với dữ liệu triệu đồng nguồn ngoài. Không commit CSV/JSON Data Pack.
-
-
-## Giai đoạn 2 — adapter HTTP
-
-Đã có POST /api/v1/evaluations: DTO strict theo OpenAPI, kiểm tính nhất quán 422, require engine:evaluate
-qua auth hiện hành, FileRuleSetStore tra published ID/version/scope/hash rồi gọi engine. Không gọi
-execution, không lưu hoặc phát sự kiện ở giai đoạn 2. `persisted:false`, không evaluationId ở cả hai
-chế độ; thiếu dryRun vẫn chấm bình thường. Execution cần biết thiếu evaluationId là chưa lưu.
-
-WORKFLOW đã được nhóm trưởng chọn theo BR-B09, không dùng profile BTC_SUBMISSION cho API.
-Các x-pending danh tính execution khi gọi service và việc tái dùng evaluation trùng hash vẫn giữ.
-Giai đoạn 3 chỉ được bắt đầu sau khi PR 1 và 2 đã merge; cần kiểm khung outbox trước khi phát event.
-
-Tiền trả ra giữ tên amounts.payableVnd/penaltyVnd/plannedVnd và luôn là chuỗi đồng nguyên.
-rawPenaltyVnd bỏ khỏi required/response chính theo phê duyệt; trace.penalty.exact là tỷ số nguyên
-chính xác trước làm tròn. Confidence dùng {score,factors}, legalWarning >8 theo các quyết định mới.
-Những chỗ này đã cập nhật OpenAPI và cần TV4 cập nhật consumer. Không đổi nguyên liệu của ví dụ
-MS0020; ví dụ lịch sử không còn là request/response hợp lệ nguyên văn của phiên bản schema mới.
-
-main.py chỉ thêm import/include_router; Dockerfile chỉ thêm COPY engine engine theo duyệt trực tiếp.
-Auth/errors/config/permissions không đổi ở PR 2. Interface RuleSetStore sẵn cho DB, hiện bốn bộ luật
-mẫu 1.0.0/16 scope từ cấu trúc workflow sản phẩm, tám luật viết tay theo cơ chế/policy nguồn, không
-có bản ghi Data Pack. Thiếu id/version/scope/hash không được thay bằng giá trị tự chế.
-
-Kiểm tra endpoint: pytest thực sự ký JWT, dùng real engine và validate response qua JSON Schema của
-OpenAPI; có 200/400/401/403/422, D3/HOLD, lỗi luật/FAILED, dryRun/canonical hashes, điều kiện tranh
-chấp WORKFLOW, trần kỹ thuật, legalWarning, no DB/callback và các lỗi tra luật. Thêm PyYAML/jsonschema
-ở dev để CI kiểm hợp đồng. Kết quả, endpoint còn thiếu và việc bàn giao: PR_EVALUATIONS_2.md.
+Chạy sync_contracts --check, mypy app, ruff check/format app tests, pytest; lệnh đầy đủ ở README.
+TEST_DATABASE_URL dùng PostgreSQL 17 riêng cho test, mỗi ca tạo/xoá schema UUID. Không đặt biến vẫn
+chạy được bằng memory. DATAPACK_DIR chỉ đọc dữ liệu ngoài; thiếu thì golden SKIP, không commit dữ liệu.
+Đã duyệt cập nhật đúng các kỳ vọng cũ về persisted/ID/hash xung đột; không xoá test hoặc sửa engine.

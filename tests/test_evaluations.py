@@ -129,8 +129,8 @@ def test_release_keeps_envelope_amount_names_rules_and_workflow_profile(api, fac
     data = response.json()["data"]
     assert data["decision"] == "RELEASE"
     assert data["amounts"] == {"plannedVnd": "500", "payableVnd": "500", "penaltyVnd": "0"}
-    assert data["persisted"] is False and data["dryRun"] is False
-    assert "evaluationId" not in data
+    assert data["persisted"] is True and data["dryRun"] is False
+    assert "evaluationId" in data
     assert data["reproducibility"]["ruleSet"]["id"] == "R_GOODS_STD"
     assert data["reproducibility"]["ruleSet"]["version"] == "1.0.0"
     assert data["reproducibility"]["policy"]["switches"] == ["strict_resolution"]
@@ -181,8 +181,8 @@ def test_both_modes_remain_stateless_without_database_or_service_calls(
     response = api[1](facts)
     assert response.status_code == 200, response.text
     data = response.json()["data"]
-    assert data["dryRun"] is dry_run and data["persisted"] is False
-    assert "evaluationId" not in data
+    assert data["dryRun"] is dry_run and data["persisted"] is (not dry_run)
+    assert ("evaluationId" in data) is (not dry_run)
 
 
 def test_fact_hash_uses_canonical_request_without_dry_run_and_decision_hash_replays(api, facts):
@@ -191,7 +191,7 @@ def test_fact_hash_uses_canonical_request_without_dry_run_and_decision_hash_repl
     facts["dryRun"] = True
     b = api[1](facts).json()["data"]
     assert a["reproducibility"]["factsSha256"] == b["reproducibility"]["factsSha256"] == expected
-    assert a["reproducibility"]["decisionSha256"] == b["reproducibility"]["decisionSha256"]
+    assert a["reproducibility"]["decisionSha256"] != b["reproducibility"]["decisionSha256"]
     assert a["reproducibility"]["engine"]["build"] == b["reproducibility"]["engine"]["build"]
     assert a["trace"] == b["trace"]
     facts["contract"]["autoReleaseAllowed"] = True
