@@ -75,3 +75,31 @@ Kiểm tra local/CI: `mypy --follow-imports=skip --ignore-missing-imports app`,
 `ruff check app tests`, `ruff format --check app tests`, `pytest -q`.
 `tests/test_runtime_permissions.py` kiểm thay đổi/reset không restart, timeout, dữ liệu sai,
 maxScope và 401/403 từ identity. Kiểu được kiểm cho toàn bộ app; thư viện ngoài được bỏ qua.
+
+## Giai đoạn 1 — engine thuần (BTL-2026-v1)
+
+Engine nằm ở `engine/`, đủ các bước nguồn; chưa phơi endpoint ở PR này, chưa lưu DB hoặc phát bus.
+Bảng file, phạm vi sửa và kiểm tra: [PR_ENGINE_1.md](PR_ENGINE_1.md). Không sửa gateway hoặc repo khác.
+
+Quyết định mới của nhóm trưởng được ưu tiên hơn các ghi chú D4 làm tròn cũ trong OpenAPI:
+D2 dùng VND nguyên, phân bổ floor/dồn dư mốc cuối, phạt HALF_UP đúng một lần ở cuối; D3 điều kiện
+không hợp lệ HOLD/CONDITION_INVALID; D4 ngày theo Asia/Ho_Chi_Minh, legacy không offset là giờ Việt Nam.
+Engine nhận trần kỹ thuật từ caller; cấu hình được duyệt `MAX_CONTRACT_VND=100000000000` ở
+`app/config.py` không phải mức pháp lý. Tiền phải trả không vượt planned của mốc, không âm. Trần phạt
+hợp đồng trên 8% vẫn được chấm, thêm cờ legalWarning. Không lấy dữ kiện từ execution trong lúc chấm.
+
+Giữ tên module/hàm/comment nguồn theo yêu cầu chuyển engine. Các tên biến `_vnd_mn` nay nhận VND;
+loader Data Pack ngoài repo đổi đơn vị riêng. Arithmetic tiền dùng tỷ số nguyên chính xác, không float;
+Decimal nguyên chỉ là dạng biên để giữ tương thích các chốt. Policy mặc định có quantum 1, HALF_UP.
+Profiles/switches nguồn được giữ cho kiểm hồi quy; API sản phẩm không cho caller tự chọn chúng.
+Việc chọn profile chạy thật còn là câu hỏi LEAD trong hợp đồng API, chưa tự chốt ở giai đoạn 1.
+
+OpenAPI chưa được đổi schema trong PR engine thuần, ví dụ MS0020 giữ nguyên. Các chỗ phải chốt
+khi nối HTTP (dryRun:false trước persistence, rawPenaltyVnd, profile, service identity và tái dùng
+hash) được ghi ở PR_ENGINE_1.md. Quyền engine:evaluate đã có trong permissions.json, không cần sửa
+hoặc tự ghi đè ma trận. Gắn router tối thiểu trong main.py đã được duyệt cho giai đoạn 2, không làm
+sớm ở PR này. Dockerfile hiện chỉ COPY app/contracts; cần nhóm trưởng bổ sung COPY engine trước
+khi đưa adapter HTTP vào image; không sửa Dockerfile trong PR feature này.
+
+Golden dùng DATAPACK_DIR ngoài repo; thiếu biến thì SKIP. README có lệnh chạy, cách đổi trần và
+phân biệt số tiền nội bộ với dữ liệu triệu đồng nguồn ngoài. Không commit CSV/JSON Data Pack.

@@ -1,0 +1,40 @@
+COMMAND RESULT: lint
+All checks passed!
+
+COMMAND RESULT: format
+12 files already formatted
+
+COMMAND RESULT: mypy
+Success: no issues found in 6 source files
+
+COMMAND RESULT: test
+ss...................................................................... [ 57%]
+.....................................................                    [100%]
+=============================== warnings summary ===============================
+../.data/decision-engine-env/lib/python3.12/site-packages/starlette/testclient.py:37
+  /workspace/.data/decision-engine-env/lib/python3.12/site-packages/starlette/testclient.py:37: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = typing.Callable[[], typing.ContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+SKIPPED [1] tests/golden/test_datapack.py:36: DATAPACK_DIR is not set; external Data Pack golden tests are optional
+SKIPPED [1] tests/golden/test_datapack.py:63: DATAPACK_DIR is not set; external Data Pack golden tests are optional
+123 passed, 2 skipped, 1 warning in 1.21s
+
+COMMAND RESULT: full-golden
+........................................................................ [ 57%]
+.....................................................                    [100%]
+=============================== warnings summary ===============================
+../.data/decision-engine-env/lib/python3.12/site-packages/starlette/testclient.py:37
+  /workspace/.data/decision-engine-env/lib/python3.12/site-packages/starlette/testclient.py:37: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = typing.Callable[[], typing.ContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+125 passed, 1 warning in 0.94s
+
+COMMAND RESULT: permissions
+permission matrix up to date
+
+WHEEL: installed engine/policy/catalogue and tzdata fallback PASS. No CSV or dataset snapshots.
+SOURCE FIDELITY: 18 module names, every original class/function/comment preserved.
+FROZEN GOLDEN: 405 non-money fact records match; timestamp equivalence after D4; only 7 monetary changes due to D2.

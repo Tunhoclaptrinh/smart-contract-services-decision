@@ -12,6 +12,9 @@ class Settings:
     )
     database_url: str | None = field(default_factory=lambda: os.getenv("DATABASE_URL") or None)
     pg_schema: str = field(default_factory=lambda: os.getenv("PG_SCHEMA", "decision"))
+    max_contract_vnd: int = field(
+        default_factory=lambda: int(os.getenv("MAX_CONTRACT_VND", "100000000000"))
+    )
     # Token verification: identity's public key (PEM) and/or its JWKS endpoint.
     jwt_public_key: str | None = field(
         default_factory=lambda: (os.getenv("JWT_PUBLIC_KEY") or "").replace("\\n", "\n") or None
