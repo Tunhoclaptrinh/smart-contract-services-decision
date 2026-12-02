@@ -5,6 +5,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 API_PORT=3000 SERVICE_NAME=deci
 WORKDIR /app
 COPY pyproject.toml ./
 COPY app app
+COPY engine engine
 COPY contracts contracts
 RUN pip install --no-cache-dir . && useradd --create-home app
 USER app

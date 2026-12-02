@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: decision
-  version: 0.2.0
+  version: 0.3.0
   description: >
     With JWKS_URL configured, authenticated requests read the current identity permission matrix;
     invalid or unavailable snapshots return 503 PERMISSIONS_UNAVAILABLE.
@@ -12,10 +12,13 @@ info:
     policy and engine build give the same decision (§ "Reproducibility" of each schema).
 
 
-    **Status: DRAFT for review by TV4** (the consumer of `POST /evaluations`, NHIEM_VU.md §3). Fields
-    marked `x-pending` wait for a decision: `D4` (penalty rounding, DINH_VI_SAN_PHAM.md §7),
-    `TV4` (source of a fact in the execution service), `LEAD` (team lead). Only `/health` and
-    `/evaluations` are described here; `/decisions` and `/rule-sets` come in later revisions.
+    **Status: stage 2, stateless evaluations; review by TV4**. BTL-2026-v1 settles D2 (whole VND,
+    integer-ratio arithmetic, one final HALF_UP penalty rounding), D3 (CONDITION_INVALID holds),
+    and D4 (Vietnamese calendar dates; HTTP timestamps require explicit offsets). Preserved MS0020
+    examples are archival: their version, offset-free timestamps and legacy response fields are
+    not normative for the current schema. The approved
+    WORKFLOW profile enforces buyer-side dispute resolution (BR-B09). Pending LEAD/TV4 items
+    remain explicit. Stage 3 adds storage/outbox only after stages 1 and 2 merge.
 
 
     Conventions shared with the other services: success bodies are `{ success: true, data,
@@ -57,9 +60,11 @@ paths:
         them from its own rule-set store by `ruleSet` and `milestone.ruleScope`.
 
 
-        Without `dryRun` the evaluation is stored with its fact hash, rule-set version, policy and
-        engine build, and `decision.made` is published. With `dryRun: true` nothing is stored or
-        published and `evaluationId` is absent.
+        Temporary stage-2 contract approved by LEAD: both normal and dry-run requests evaluate
+        without storage or publication, return `persisted: false` and omit `evaluationId`.
+        Execution must treat absence of `evaluationId` as not stored. Stage 3 will persist and
+        publish normal evaluations (`persisted: true`, with `evaluationId`); dry runs always remain
+        unpersisted. No evaluation id is fabricated in stage 2.
 
 
         Re-sending an identical bundle (same `factsSha256`) under the same rule-set version, policy
@@ -71,7 +76,8 @@ paths:
         A rule that cannot be evaluated does not fail the request: the engine falls back as its
         policy says and reports it in `selection` and `trace.rules[].outcome = FAILED`.
       x-permission: engine:evaluate
-      x-pending: [LEAD]
+      x-pending: [LEAD, STAGE3_PERSISTENCE]
+      x-stage3-pending: "Persist normal evaluations and emit decision.made through the approved outbox; persisted is false until then."
       x-pending-notes:
         - "LEAD: identity of execution when it calls this route (service-to-service token); today only user tokens carry engine:evaluate (CONTRACT_OWNER, FINANCE_APPROVER, ADMIN_AUDITOR)."
       requestBody:
@@ -265,7 +271,10 @@ paths:
             `events` nor `referencedEvents`; an `actorPartyId`, `buyerId` or `supplierId` missing
             from `parties`; a `voidedEventIds` entry not in `events`; `ruleScope` or `ruleSet`
             unknown to decision or not published. Per-field codes beyond the generic
-            `INVALID_VALUE` are pending approval (`x-pending: LEAD`).
+            `INVALID_VALUE` are pending approval (`x-pending: LEAD`). Rule lookup errors use
+            `RULE_SET_NOT_FOUND`, `RULE_SET_UNPUBLISHED`, `RULE_SET_HASH_MISMATCH` or
+            `RULE_SCOPE_NOT_FOUND`, with the same INVALID_VALUE field code. Exceeding configured
+            MAX_CONTRACT_VND or plannedVnd exceeding contract.valueVnd is INVALID_FACTS.
           x-pending: [LEAD]
           content:
             application/problem+json:
@@ -291,8 +300,9 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "503":
           description: >
-            `STORAGE_UNAVAILABLE`: the database is down, so a non-dry-run evaluation cannot be stored.
-            Execution keeps the milestone `PENDING_EVALUATION` and retries (S3).
+            `PERMISSIONS_UNAVAILABLE` when the identity permission snapshot cannot be read, or
+            `CONFIGURATION_INVALID` when MAX_CONTRACT_VND is non-positive. Stage 2 does not depend
+            on database availability and never claims an evaluation was stored.
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -337,14 +347,10 @@ components:
     Vnd:
       type: string
       pattern: "^[0-9]+$"
-      description: Whole VND as a decimal string (D3, ADR 007, `contract-package.v1.json`); never a float.
+      description: Whole VND as a decimal string (D2, BTL-2026-v1, ADR 007, `contract-package.v1.json`); never a float.
       example: "900000000"
 
-    VndDecimal:
-      type: string
-      pattern: "^[0-9]+(\\.[0-9]+)?$"
-      description: VND before rounding, may carry decimals; used only for reconciliation.
-      example: "8100000"
+
 
     Percent:
       type: string
@@ -367,7 +373,8 @@ components:
     ReasonCode:
       type: string
       enum: [OPEN_DISPUTE, REJECTION_PRESENT, UNAUTHORIZED_EVENT, MISSING_REQUIRED_EVENT,
-             APPROVAL_QUORUM_NOT_MET, LATE_COMPLETION, ALL_CONDITIONS_MET, UNRESOLVED_CONDITION]
+             APPROVAL_QUORUM_NOT_MET, LATE_COMPLETION, ALL_CONDITIONS_MET, UNRESOLVED_CONDITION,
+             CONDITION_INVALID]
       description: Reason of the decision (NGHIEP_VU.md §14.2; policy `reasons`).
 
     MilestoneStatus:
@@ -400,7 +407,7 @@ components:
       additionalProperties: false
       properties:
         id: { type: string, example: R_SERVICE_STD }
-        version: { type: string, example: "1" }
+        version: { type: string, example: "1.0.0" }
         sha256:
           type: string
           pattern: "^[a-f0-9]{64}$"
@@ -527,7 +534,9 @@ components:
         requiredCondition:
           type: string
           description: >
-            `required_condition`. Not in the package; in the Data Pack it can be rebuilt from
+            `required_condition`. A malformed/unknown token produces a 200 HOLD decision with
+            reasonCode CONDITION_INVALID, never a request failure or guessed condition.
+            Not in the package; in the Data Pack it can be rebuilt from
             requiredEvents, approvalRequired, approvalQuorum and holdOnOpenDispute (405/405), but who
             builds it is for TV4 to confirm.
           x-pending: [TV4]
@@ -568,11 +577,13 @@ components:
         milestoneId: { type: string, description: "`milestone_id`." }
         occurredAt:
           type: string
+          format: date-time
+          pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})$'
           description: >
-            `event_timestamp`, ISO 8601 local date-time as in the Data Pack (`2026-11-13T10:40:00`).
-            The engine orders events by (occurredAt, id) and compares it as text, so execution must
-            send one fixed format; the time zone convention is for TV4 to confirm.
-          x-pending: [TV4]
+            D4: explicit UTC offset required at HTTP (Z or +/-HH:MM); at most microsecond precision.
+            Instants are normalized to Asia/Ho_Chi_Minh before ordering or calendar-day comparison.
+            The preserved legacy example is offset-free and must gain an explicit offset before
+            being submitted to the current API; only the external legacy loader accepts that form.
           example: "2026-11-13T10:40:00"
         type: { type: string, description: "`event_type` (EventType of the contract service).", example: INVOICE }
         status: { type: string, description: "`event_status` (CONFIRMED, APPROVED, …; valid values per type come from the policy).", example: CONFIRMED }
@@ -605,13 +616,21 @@ components:
       type: object
       description: The decision of one milestone, its amounts, the facts behind it and the trace.
       required: [dryRun, milestoneId, contractId, evaluatedAt, decision, paysOut, reasonCode, ruleId,
-                 milestoneStatus, selection, amounts, facts, trace, reproducibility]
+                 milestoneStatus, selection, amounts, facts, trace, reproducibility, persisted, confidence]
       properties:
         evaluationId:
           type: string
           format: uuid
-          description: Id of the stored evaluation (`decision.made` → `evaluationId`). Absent on a dry run.
+          description: Id of the stored evaluation. Absent in all stage-2 responses and on every dry run.
+        persisted:
+          type: boolean
+          description: "Always false in stage 2. Stage 3 normal evaluations return true with evaluationId; dry runs remain false."
+          x-pending: [STAGE3_PERSISTENCE]
         dryRun: { type: boolean }
+        legalWarning:
+          type: boolean
+          description: "Present and true when contractual maxPenaltyPct exceeds 8; the engine keeps the contractual rate/cap."
+        confidence: { $ref: "#/components/schemas/Confidence" }
         milestoneId: { type: string }
         contractId: { type: string }
         evaluatedAt: { type: string, format: date-time, description: "When decision ran the engine (UTC). Not part of any hash." }
@@ -631,19 +650,26 @@ components:
     Amounts:
       type: object
       description: >
-        Money of the decision in whole VND (BR-B06; NGHIEP_VU.md §7): RELEASE pays P and penalty 0;
-        PENALTY pays `MAX(0, P − F)` with F rounded before subtracting, so payable + penalty = P; HOLD
-        and REJECT pay 0. **Pending D4**: the engine rounds F to 0.01 million (10,000 VND) HALF_UP; D4
-        decides whether VND amounts keep that quantum or round to 1 VND for contracts made in the
-        app. How the engine amount becomes whole VND is therefore not fixed by this contract; the
-        example shows engine amount × 1,000,000, which both D4 options give for Data Pack amounts.
-      required: [plannedVnd, payableVnd, penaltyVnd, rawPenaltyVnd]
-      x-pending: [D4]
+        Whole VND under BTL-2026-v1 D2. RELEASE pays P and penalty 0; PENALTY rounds capped F
+        HALF_UP exactly once to one VND, then pays MAX(0, P-F); HOLD/REJECT pay zero. Money
+        calculation uses exact integer ratios, never float. The technical contract ceiling is
+        MAX_CONTRACT_VND (default 100000000000); each payable amount is also limited by plannedVnd.
+        rawPenaltyVnd is no longer required or returned. The exact pre-rounding value is a ratio
+        in trace.penalty.exact. TV4 must account for this approved contract change.
+      required: [plannedVnd, payableVnd, penaltyVnd]
       properties:
-        plannedVnd: { allOf: [{ $ref: "#/components/schemas/Vnd" }], description: "P, as sent." }
-        payableVnd: { allOf: [{ $ref: "#/components/schemas/Vnd" }], description: "Amount to pay (decision.made `payableVnd`). Pending D4." }
-        penaltyVnd: { allOf: [{ $ref: "#/components/schemas/Vnd" }], description: "Penalty F after rounding (decision.made `penaltyVnd`). Pending D4." }
-        rawPenaltyVnd: { allOf: [{ $ref: "#/components/schemas/VndDecimal" }], description: "F before rounding (engine `raw_penalty`), for reconciliation. Pending D4." }
+        plannedVnd: { allOf: [{ $ref: "#/components/schemas/Vnd" }], description: "P in whole VND." }
+        payableVnd: { allOf: [{ $ref: "#/components/schemas/Vnd" }], description: "Non-negative payable amount; never more than P." }
+        penaltyVnd: { allOf: [{ $ref: "#/components/schemas/Vnd" }], description: "Final HALF_UP penalty, in whole VND." }
+
+    Confidence:
+      type: object
+      required: [score, factors]
+      additionalProperties: false
+      description: "Engine confidence is explanatory; it never changes the decision. Shape approved by LEAD."
+      properties:
+        score: { type: string, pattern: '^(0(\.[0-9]+)?|1(\.0+)?)$', description: "Decimal string in [0,1]." }
+        factors: { type: array, items: { type: string } }
 
     EvaluationFacts:
       type: object
@@ -695,20 +721,18 @@ components:
         variables:
           type: object
           description: >
-            Rule variables exactly as the engine saw them (engine names, snake_case; decimals and
-            dates as text; money in million VND as in the rule language).
+            Rule variables exactly as the engine saw them (legacy engine names, snake_case;
+            decimals/dates as text). Monetary variables now hold whole VND despite legacy _vnd_mn
+            names; never convert them a second time.
           additionalProperties:
             type: [string, boolean, "null"]
-        engineAmounts:
+        penalty:
           type: object
-          description: >
-            Engine amounts in million VND before conversion (engine `payable`, `penalty`,
-            `raw_penalty`); compared with `tests/golden/datapack_output.json`. Kept or dropped by D4.
-          x-pending: [D4]
+          required: [exact]
+          additionalProperties: false
+          description: "Exact capped reference penalty before rounding, independent of the winning rule; a ratio, not an API money amount."
           properties:
-            payableMillion: { type: string }
-            penaltyMillion: { type: string }
-            rawPenaltyMillion: { type: string }
+            exact: { type: string, pattern: '^[0-9]+/[1-9][0-9]*$', description: "Reduced numerator/denominator using integer strings." }
 
     Reproducibility:
       type: object
@@ -740,10 +764,9 @@ components:
         policy:
           type: object
           description: >
-            Engine policy pack used (`policy/case4_btc.json`): id, version, hash and the switches the
-            run profile applied. The profile is server configuration, never a request field (N1);
-            BTC_SUBMISSION or WORKFLOW is pending (`x-pending: LEAD`).
-          x-pending: [LEAD]
+            Engine policy pack used: id, version, hash and applied switches. The approved WORKFLOW
+            profile includes strict_resolution (buyer-side dispute resolution, BR-B09); it is
+            server-owned and never a request field (N1).
           required: [id, version, hash, switches]
           properties:
             id: { type: string, example: CASE4_BTC }

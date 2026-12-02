@@ -10,7 +10,7 @@ uvicorn app.main:app --reload --port 3006
 
 ## Giai đoạn 1: engine thuần (BTL-2026-v1)
 
-`engine/` giữ các module/hàm của engine nguồn. Chưa gắn HTTP router, chưa có bảng evaluation,
+Trong PR giai đoạn 1, `engine/` giữ các module/hàm của engine nguồn. Chưa gắn HTTP router, chưa có bảng evaluation,
 chưa phát sự kiện. Không gọi execution hoặc database. `app/auth.py`, `app/errors.py`, `app/main.py`
 không đổi trong giai đoạn này. Các giai đoạn sau đi bằng PR riêng; giai đoạn lưu/sự kiện chờ cả hai
 PR đầu được merge.
@@ -78,3 +78,53 @@ Golden giữ nguyên toàn bộ nhãn ngoài tiền; riêng tiền phạt/chi c�
 nguyên độc lập. Không cập nhật đáp án để bỏ qua sai khác quyết định, lý do, bằng chứng hoặc số đếm.
 
 [Bảng đối chiếu và mô tả PR giai đoạn 1](service/PR_ENGINE_1.md).
+
+
+## Giai đoạn 2: POST /evaluations
+
+`POST /api/v1/evaluations` nhận SCW_MILESTONE_FACTS_V1 đúng `service/openapi.yaml`, trả phong bì
+chassis và yêu cầu RS256/JWKS + quyền `engine:evaluate` hiện hành. Khung auth/errors không đổi;
+main.py chỉ import/gắn router, Dockerfile chỉ thêm COPY engine, đều đã được duyệt. Engine nhận toàn
+bộ dữ kiện từ body; không gọi execution. Chassis có thể đọc JWKS/quyền từ identity như trước.
+
+```sh
+uvicorn app.main:app --host 127.0.0.1 --port 3006
+curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  --data-binary @facts.json http://127.0.0.1:3006/api/v1/evaluations
+```
+
+`facts.json` là gói dữ kiện thực của caller, không phải Data Pack đưa vào checkout. Các test endpoint
+trong `tests/test_evaluations.py` dùng dữ kiện nhỏ viết tay và kiểm response bằng schema OpenAPI.
+
+Các quyết định đã được duyệt:
+
+- `dryRun` mặc định false. Cả hai chế độ đều chấm thật; giai đoạn 2 luôn trả `persisted:false` và
+  không có `evaluationId`, không lưu và không phát sự kiện. Execution phải coi thiếu evaluationId
+  là chưa được lưu; không được làm hỏng luồng chỉ vì request không gửi dryRun.
+- Giai đoạn 3 mới lưu/phát sự kiện cho request thường: persisted:true và evaluationId. Dry run
+  luôn không lưu. Chỉ triển khai giai đoạn 3 sau khi hai PR đầu đã merge.
+- Profile cố định **WORKFLOW**, thêm strict_resolution: chỉ bên mua được đóng tranh chấp (BR-B09).
+  Caller không được gửi profile/switches/policy hay luật thay thế.
+- Tên trường hiện có giữ nguyên: `amounts.plannedVnd`, `amounts.payableVnd`, `amounts.penaltyVnd`
+  đều là chuỗi đồng nguyên. `rawPenaltyVnd` không còn trong response/required; tỷ số chính xác nằm
+  ở `trace.penalty.exact` (ví dụ viết tay: `1/2`). Đây là reference penalty trước làm tròn, độc lập
+  với luật thắng; HOLD vẫn có thể có reference penalty dù penaltyVnd thực tế bằng 0.
+- `confidence:{score,factors}` dùng trực tiếp hai giá trị của engine. Score là chuỗi trong [0,1],
+  không thay quyết định. `legalWarning:true` chỉ có khi trần phạt hợp đồng >8.
+- Ngày hạn là YYYY-MM-DD; occurredAt qua HTTP có offset Z hoặc +/-HH:MM, tối đa 6 chữ số phần lẻ.
+  Ví dụ MS0020 cũ giữ nguyên như yêu cầu nhưng là ví dụ lịch sử, cần offset/version hiện hành khi
+  dùng với API mới; response example cũ cũng không thay thế schema hiện tại.
+
+RuleSetStore là interface có thể thay bằng DB. FileRuleSetStore hiện đọc duy nhất các luật mẫu
+viết tay ở `app/domain/rule_sets/standard.json`: bốn ID đang dùng bởi contract, version `1.0.0`,
+16 scope. Không tự đọc CSV, không alias version `1`, không tạo bộ luật default. Lookup id/version/
+scope hoặc sha256 không khớp trả 422 với code và errors theo trường. Bộ luật chưa PUBLISHED cũng
+bị từ chối cho đến khi việc chạy thử draft được LEAD quyết định.
+
+`reproducibility.factsSha256` băm canonical JSON của body đúng các trường đã gửi, bỏ duy nhất dryRun;
+không thêm default trước khi băm. `reproducibility.ruleSet` gồm ID/version/hash đã tra được;
+`decisionSha256` không chứa thời điểm/requestId. Engine build băm source/policy/catalogue để tái lập.
+Referenced events chỉ phục vụ tra cứu, không được tính thành bằng chứng của mốc.
+
+[Body PR và bàn giao TV4](service/PR_EVALUATIONS_2.md). Nhánh 2 phụ thuộc commit engine của nhánh 1;
+chỉ mở PR 2 vào main sau khi PR 1 đã vào main để diff không gộp engine. Không merge trong phiên này.
