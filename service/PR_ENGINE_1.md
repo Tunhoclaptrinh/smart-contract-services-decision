@@ -59,16 +59,31 @@ Nguồn dưới `apps/engine/`, đích dưới repo decision. Dòng sau là số
 - Auth/errors/main/permissions/OpenAPI và repo nguồn chỉ đọc không đổi. `app/config.py` chỉ thêm đúng cấu hình đã được duyệt; phạm vi file kiểm trước commit.
 - Chưa có Docker ở phiên này; chưa chạy image job local. CI GitHub chỉ xác nhận được sau push. Phiên hiện không có GitHub credential/gh/ssh; nếu push không được, bàn giao commit và body PR này, không tự ghi CI xanh.
 
-## Cần nhóm trưởng/TV4 chốt trước hoặc trong PR giai đoạn 2
+## Quyết định đã chốt cho PR giai đoạn 2
 
-1. `dryRun:false` trong OpenAPI hiện hứa lưu và phát decision.made, trong khi việc này thuộc giai đoạn 3. PR giai đoạn 2 nên chỉ cho dryRun:true, hay thêm trạng thái/lỗi tạm thời cho non-dry-run? Không trả giả evaluationId hoặc âm thầm coi đã lưu.
-2. `amounts.rawPenaltyVnd` đang là VndDecimal bắt buộc, nhưng BTL-2026-v1 yêu cầu mọi tiền API là chuỗi đồng nguyên. Khi raw penalty là nửa đồng, cần bỏ/đưa tỷ số numerator-denominator vào trace riêng hay đổi trường theo phương án đã duyệt? Không tự floor raw hoặc làm tròn thêm để che khác biệt. Các trường payableVnd/penaltyVnd/plannedVnd giữ nguyên tên.
-3. Giữ các x-pending LEAD/TV4: danh tính execution khi gọi service-to-service; có tái dùng evaluation cùng fact hash hay không; profile chạy thật BTC_SUBMISSION/WORKFLOW; đối chiếu fact hash bên execution. Không tự chốt những điều này trong engine thuần.
-4. Response OpenAPI hiện có amounts/facts/trace/reproducibility lồng nhau, chưa có trường confidence. Giai đoạn 2 bổ sung confidence và legalWarning theo yêu cầu mới, giữ nguyên tên/structure đang được TV4 dùng; cần xác nhận shape confidence với bên gọi.
-5. main.py import/include_router tối thiểu đã được duyệt cho giai đoạn 2. Dockerfile hiện chỉ COPY app/contracts; cần nhóm trưởng duyệt hoặc làm core thay đổi COPY engine trước khi nối API vào image. Không tự sửa Dockerfile feature.
-6. Giữ nguyên ví dụ MS0020 (timestamp không offset) theo yêu cầu. D4 mới bắt HTTP có offset; ví dụ này là tham chiếu legacy, không còn là body gửi nguyên văn qua validator mới. Cần ghi rõ khi cập nhật schema, không sửa ví dụ Data Pack.
+- Request không có dryRun hoặc dryRun:false vẫn chấm, không bị từ chối. Giai đoạn 2 trả persisted:false,
+  không evaluationId, không lưu/phát sự kiện. Execution coi thiếu evaluationId là chưa lưu. Giai đoạn 3
+  mới persisted:true/evaluationId cho non-dry-run, sau khi PR 1 và 2 đã merge.
+- rawPenaltyVnd bỏ khỏi required/response chính; số chính xác trước làm tròn ở trace.penalty.exact,
+  dạng tỷ số nguyên. Giữ tên amounts.payableVnd/penaltyVnd/plannedVnd theo hợp đồng đang có.
+- Profile API là WORKFLOW/strict_resolution, chỉ bên mua được đóng tranh chấp, theo BR-B09;
+  không cho caller chọn profile và không dùng BTC_SUBMISSION cho API.
+- Confidence API dùng {score,factors}, score chuỗi [0,1], không thay đổi quyết định.
+- main.py import/include_router tối thiểu và đúng dòng COPY engine engine trong Dockerfile đã được
+  duyệt cho PR 2. Không làm sớm ở PR engine-only này.
+- Giữ nguyên hai ví dụ MS0020. Chúng là ví dụ lịch sử; schema cập nhật ở PR 2 ghi rõ yêu cầu offset,
+  phiên bản bộ luật có thật và shape response mới. TV4 cần biết thay đổi raw/persisted/confidence.
 
-Không chọn thay các quyết định còn treo. Không có giả định mới về dữ kiện, rate/cap, profile hoặc danh tính service. Cấu hình trần đã được chốt rõ trong phiên.
+## Câu hỏi còn giữ nguyên cho LEAD/TV4
+
+- Danh tính execution khi gọi service-to-service và có tái dùng evaluation trùng hash hay không:
+  giữ x-pending, không tự quyết, không tạo token hoặc cơ chế dedupe mới.
+- Việc execution gửi hash riêng để đối chiếu, nguồn các fact còn x-pending TV4 và việc dry-run có
+  được dùng DRAFT hay không vẫn chưa chốt. Hiện chỉ published set được dùng như hợp đồng đã viết.
+- Giai đoạn 3 cần kiểm khung outbox đã hỗ trợ hay chưa; nếu chưa có thì dừng, không tự dựng.
+
+Các thay đổi triển khai của quyết định API nằm riêng ở PR 2, không gộp vào PR 1. Không có giả định
+mới về dữ kiện, rate/cap hay danh tính service. Trần 100 tỷ đã được duyệt riêng và là trần kỹ thuật.
 
 ## Diff stat từng file
 
