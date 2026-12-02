@@ -27,6 +27,15 @@ class DecisionNotFound(Exception):
     pass
 
 
+class RuleVersionConflict(Exception):
+    def __init__(self, published: bool):
+        self.published = published
+
+
+class RuleVersionNotFound(Exception):
+    pass
+
+
 @dataclass(frozen=True)
 class EvaluationWrite:
     result: dict
@@ -81,6 +90,16 @@ class EvaluationRepository(Protocol):
     def relay_once(self, publish: Callable[[dict], None], stopped: Callable[[], bool]) -> int: ...
 
 
+class DecisionRepository(EvaluationRepository, Protocol):
+    def seed_rules(self, rows: list[dict]) -> None: ...
+    def list_rules(self) -> list[dict]: ...
+    def get_rule(self, identifier: str, version: str) -> dict | None: ...
+    def create_rule(self, row: dict) -> dict: ...
+    def publish_rule(
+        self, identifier: str, version: str, validate: Callable[[dict], None], event: dict
+    ) -> dict: ...
+
+
 class MemoryEvaluationRepository:
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -88,9 +107,49 @@ class MemoryEvaluationRepository:
         self._evaluations: dict[tuple[str, str, str], dict] = {}
         self._traces: dict[str, dict] = {}
         self._outbox: dict[str, OutboxItem] = {}
+        self._rule_sets: dict[tuple[str, str], dict] = {}
 
     def initialize(self) -> None:
         pass
+
+    def seed_rules(self, rows: list[dict]) -> None:
+        with self._lock:
+            for row in rows:
+                self._rule_sets.setdefault((row["id"], row["version"]), json_copy(row))
+
+    def list_rules(self) -> list[dict]:
+        with self._lock:
+            return [json_copy(self._rule_sets[key]) for key in sorted(self._rule_sets)]
+
+    def get_rule(self, identifier: str, version: str) -> dict | None:
+        with self._lock:
+            return copy.deepcopy(self._rule_sets.get((identifier, version)))
+
+    def create_rule(self, row: dict) -> dict:
+        with self._lock:
+            key = row["id"], row["version"]
+            if key in self._rule_sets:
+                raise RuleVersionConflict(self._rule_sets[key]["status"] == "PUBLISHED")
+            saved = json_copy(row)
+            self._rule_sets[key] = saved
+            return copy.deepcopy(saved)
+
+    def publish_rule(
+        self, identifier: str, version: str, validate: Callable[[dict], None], event: dict
+    ) -> dict:
+        with self._lock:
+            row = self._rule_sets.get((identifier, version))
+            if row is None:
+                raise RuleVersionNotFound()
+            if row["status"] == "PUBLISHED":
+                raise RuleVersionConflict(True)
+            validate(copy.deepcopy(row["scopes"]))
+            saved = {**row, "status": "PUBLISHED", "publishedAt": event["occurredAt"]}
+            outbox = dict(self._outbox)
+            outbox[event["id"]] = OutboxItem(event["id"], json_copy(event))
+            self._rule_sets[(identifier, version)] = saved
+            self._outbox = outbox
+            return copy.deepcopy(saved)
 
     def persist(self, write: EvaluationWrite, event: dict) -> dict:
         with self._lock:
@@ -188,6 +247,113 @@ class PostgresEvaluationRepository:
                     raise RuntimeError("Decision migrations are missing from the installed package")
                 for path in paths:
                     connection.execute(self._query(path.read_text("utf-8")))
+        except psycopg.Error as exc:
+            raise StorageUnavailable() from exc
+
+    @staticmethod
+    def _rule_row(row):
+        if row is None:
+            return None
+        return {
+            **row,
+            "createdAt": row["createdAt"].isoformat(),
+            "publishedAt": row["publishedAt"].isoformat() if row["publishedAt"] else None,
+        }
+
+    def _insert_rule(self, connection, row):
+        return connection.execute(
+            self._query(
+                "INSERT INTO {schema}.rule_sets "
+                '(id,version,status,sha256,scopes,"createdAt","publishedAt") '
+                "VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (id,version) DO NOTHING RETURNING *"
+            ),
+            (
+                row["id"],
+                row["version"],
+                row["status"],
+                row["sha256"],
+                Jsonb(row["scopes"]),
+                row["createdAt"],
+                row["publishedAt"],
+            ),
+        ).fetchone()
+
+    def seed_rules(self, rows: list[dict]) -> None:
+        try:
+            with self._connect() as connection:
+                for row in rows:
+                    self._insert_rule(connection, row)
+        except psycopg.Error as exc:
+            raise StorageUnavailable() from exc
+
+    def list_rules(self) -> list[dict]:
+        try:
+            with self._connect() as connection:
+                return [
+                    self._rule_row(row)
+                    for row in connection.execute(
+                        self._query("SELECT * FROM {schema}.rule_sets ORDER BY id,version")
+                    ).fetchall()
+                ]
+        except psycopg.Error as exc:
+            raise StorageUnavailable() from exc
+
+    def get_rule(self, identifier: str, version: str) -> dict | None:
+        try:
+            with self._connect() as connection:
+                return self._rule_row(
+                    connection.execute(
+                        self._query("SELECT * FROM {schema}.rule_sets WHERE id=%s AND version=%s"),
+                        (identifier, version),
+                    ).fetchone()
+                )
+        except psycopg.Error as exc:
+            raise StorageUnavailable() from exc
+
+    def create_rule(self, row: dict) -> dict:
+        try:
+            with self._connect() as connection:
+                saved = self._insert_rule(connection, row)
+                if saved is None:
+                    existing = connection.execute(
+                        self._query(
+                            "SELECT status FROM {schema}.rule_sets WHERE id=%s AND version=%s"
+                        ),
+                        (row["id"], row["version"]),
+                    ).fetchone()
+                    raise RuleVersionConflict(existing["status"] == "PUBLISHED")
+                return self._rule_row(saved)
+        except psycopg.Error as exc:
+            raise StorageUnavailable() from exc
+
+    def publish_rule(
+        self, identifier: str, version: str, validate: Callable[[dict], None], event: dict
+    ) -> dict:
+        try:
+            with self._connect() as connection:
+                row = connection.execute(
+                    self._query(
+                        "SELECT * FROM {schema}.rule_sets WHERE id=%s AND version=%s FOR UPDATE"
+                    ),
+                    (identifier, version),
+                ).fetchone()
+                if row is None:
+                    raise RuleVersionNotFound()
+                if row["status"] == "PUBLISHED":
+                    raise RuleVersionConflict(True)
+                validate(row["scopes"])
+                saved = connection.execute(
+                    self._query(
+                        "UPDATE {schema}.rule_sets SET status='PUBLISHED',\"publishedAt\"=%s "
+                        "WHERE id=%s AND version=%s RETURNING *"
+                    ),
+                    (event["occurredAt"], identifier, version),
+                ).fetchone()
+                connection.execute(
+                    self._query("INSERT INTO {schema}.outbox (id,event) VALUES (%s,%s)"),
+                    (event["id"], Jsonb(event)),
+                )
+                return self._rule_row(saved)
         except psycopg.Error as exc:
             raise StorageUnavailable() from exc
 

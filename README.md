@@ -8,7 +8,7 @@ python -m pip install -e '.[dev]'
 uvicorn app.main:app --host 127.0.0.1 --port 3006
 ```
 
-## API hiện có (3a)
+## API hiện có (3b)
 
 - `POST /api/v1/evaluations`, quyền `engine:evaluate`: dryRun=true chỉ chấm, persisted=false,
   không evaluationId, không ghi/phát. Mặc định hoặc false: transaction ghi evaluation + trace +
@@ -17,7 +17,14 @@ uvicorn app.main:app --host 127.0.0.1 --port 3006
 - `GET /api/v1/decisions/{milestoneId}` và `/trace`, quyền `engine:read`: bản mới nhất của tổ chức
   trong token; không có hoặc khác tổ chức đều 404 DECISION_NOT_FOUND. ADMIN_AUDITOR không bỏ lọc
   vì grant hiện tại là org. Replay facts của tổ chức khác cũng 404, không lộ bản đã lưu.
-- `GET /api/v1/health`, `/whoami`: khung có sẵn. Quản lý bộ luật là PR 3b riêng.
+- `GET /api/v1/rule-sets` (`engine:read`): catalog bộ luật chung, gồm các phiên bản và scopes.
+- `POST /api/v1/rule-sets` (`engine:datasets`): DTO strict id/version/scopes; biên dịch biểu thức và
+  engine safety trước khi tạo DRAFT. Lỗi luật 422 RULE_SET_INVALID có trường; trùng draft 409
+  RULE_SET_VERSION_EXISTS, ghi đè bản published 409 RULE_VERSION_IMMUTABLE.
+- `POST /api/v1/rule-sets/{id}/publish` (`engine:datasets`), body `{version}`: kiểm an toàn lần nữa,
+  cập nhật PUBLISHED và ghi outbox rule_set.published cùng transaction. Không an toàn 409
+  RULE_VERSION_UNSAFE; công bố lại 409 RULE_VERSION_IMMUTABLE. Thiếu phiên bản 422 RULE_SET_NOT_FOUND.
+- `GET /api/v1/health`, `/whoami`: khung có sẵn.
 
 Phân quyền RS256/JWKS và quyền runtime dùng chassis hiện tại. Cần tổ chức hợp lệ trong token để
 lưu/đọc; dry run giữ khả năng chấm không lưu. Danh tính service-to-service của execution vẫn x-pending.
@@ -48,6 +55,24 @@ decision.made dùng phong bì v1 và data đúng events.json: milestoneId, evalu
 payableVnd, penaltyVnd, ruleSetVersion, recipientIds. Subject là {resource: evaluations, id: evaluationId}.
 Actor/requestId giữ người gọi đầu tiên. PartyFact hiện chỉ có party ID, chưa có user ID người nhận
 thông báo, nên recipientIds=[]; không chuyển mã tổ chức/party thành user ID.
+
+## Bộ luật trong database
+
+Migration 002 tạo rule_sets(id,version,status,sha256,scopes,createdAt,publishedAt), khóa (id,version).
+Khi khởi động, FileRuleSetStore chỉ đọc standard.json để seed các bản chuẩn PUBLISHED chưa có, giữ
+nguyên sha256/scopes cũ và không ghi đè. API đánh giá dùng DatabaseRuleSetStore, không tra file theo
+request. Phiên bản đã công bố bất biến nên cache sau khi đọc DB (preload lúc khởi động), giúp dry run
+với bản đã nạp vẫn chạy khi DB tạm mất; cache miss cần DB. Draft không được cache hay sử dụng để chấm.
+Các lỗi RULE_SET_NOT_FOUND/UNPUBLISHED/HASH_MISMATCH và RULE_SCOPE_NOT_FOUND giữ nguyên.
+
+POST nhận scopes theo mã scope, mỗi scope có milestoneType và rules theo camelCase; GET trả cấu trúc
+lưu với tên cột engine nguyên bản (snake_case). OpenAPI mô tả cả hai. Rule set không có organizationId
+nên catalog là chung; quyền đọc/ghi vẫn theo ma trận hiện hành. engine:datasets là quyền ghi tạm;
+nếu cần quyền riêng phải bổ sung ở repo cha, không sửa permissions.json ở đây.
+
+rule_set.published dùng source decision, subject {resource: rule-sets, id: ruleSetId}, actor/org của
+người công bố và data {ruleSetId,version}, không thêm recipientIds. Seed không phát sự kiện. Lỗi ghi
+outbox hoàn tác trạng thái công bố; nhiều lệnh công bố đồng thời chỉ một lệnh thành công.
 
 ## Quy tắc engine không đổi
 

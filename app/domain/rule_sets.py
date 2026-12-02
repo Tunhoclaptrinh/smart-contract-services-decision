@@ -2,9 +2,13 @@
 
 import hashlib
 import json
+import threading
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
+
+from .storage import DecisionRepository, json_copy
 
 
 class RuleSetUnavailable(ValueError):
@@ -57,6 +61,24 @@ class FileRuleSetStore:
             digest = hashlib.sha256(canonical({**entry, "scopes": scopes})).hexdigest()
             self._versions[entry["id"], entry["version"]] = entry, scopes, digest
 
+    def seed_rows(self) -> list[dict]:
+        now = datetime.now(UTC).isoformat()
+        return [
+            {
+                "id": entry["id"],
+                "version": entry["version"],
+                "status": entry["status"],
+                "sha256": digest,
+                "scopes": {
+                    scope: {"milestoneType": scope.rsplit(":", 1)[1], "rules": rules}
+                    for scope, rules in scopes.items()
+                },
+                "createdAt": now,
+                "publishedAt": now,
+            }
+            for entry, scopes, digest in self._versions.values()
+        ]
+
     def resolve(self, rule_set_id: str, version: str, scope: str, sha256: str = "") -> RuleScope:
         found = self._versions.get((rule_set_id, version))
         if found is None:
@@ -74,4 +96,49 @@ class FileRuleSetStore:
             digest,
             scope.rsplit(":", 1)[1],
             tuple(dict(rule) for rule in scopes[scope]),
+        )
+
+
+class DatabaseRuleSetStore:
+    """Published versions are immutable; cache them after loading from the repository."""
+
+    def __init__(self, repository: DecisionRepository):
+        self.repository = repository
+        self._lock = threading.Lock()
+        self._published: dict[tuple[str, str], dict] = {}
+
+    def preload(self) -> None:
+        rows = self.repository.list_rules()
+        with self._lock:
+            self._published.update(
+                {
+                    (row["id"], row["version"]): json_copy(row)
+                    for row in rows
+                    if row["status"] == "PUBLISHED"
+                }
+            )
+
+    def resolve(self, rule_set_id: str, version: str, scope: str, sha256: str = "") -> RuleScope:
+        key = rule_set_id, version
+        with self._lock:
+            row = self._published.get(key)
+        if row is None:
+            row = self.repository.get_rule(*key)
+        if row is None:
+            raise RuleSetUnavailable("RULE_SET_NOT_FOUND", "ruleSet")
+        if row["status"] != "PUBLISHED":
+            raise RuleSetUnavailable("RULE_SET_UNPUBLISHED", "ruleSet")
+        if sha256 and sha256 != row["sha256"]:
+            raise RuleSetUnavailable("RULE_SET_HASH_MISMATCH", "ruleSet.sha256")
+        if scope not in row["scopes"]:
+            raise RuleSetUnavailable("RULE_SCOPE_NOT_FOUND", "milestone.ruleScope")
+        with self._lock:
+            self._published.setdefault(key, json_copy(row))
+        selected = row["scopes"][scope]
+        return RuleScope(
+            rule_set_id,
+            version,
+            row["sha256"],
+            selected["milestoneType"],
+            tuple(json_copy(selected["rules"])),
         )

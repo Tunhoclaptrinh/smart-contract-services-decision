@@ -10,15 +10,17 @@ from fastapi import FastAPI, Request
 from app.config import settings
 
 from .outbox import AmqpPublisher, OutboxRelay
-from .storage import EvaluationRepository, MemoryEvaluationRepository, PostgresEvaluationRepository
+from .rule_sets import DatabaseRuleSetStore, FileRuleSetStore
+from .storage import DecisionRepository, MemoryEvaluationRepository, PostgresEvaluationRepository
 
 _CREATION_LOCK = threading.Lock()
 
 
 @dataclass
 class Runtime:
-    repository: EvaluationRepository
+    repository: DecisionRepository
     relay: OutboxRelay | None
+    rule_sets: DatabaseRuleSetStore
 
 
 def runtime_for(app: FastAPI) -> Runtime:
@@ -27,7 +29,7 @@ def runtime_for(app: FastAPI) -> Runtime:
         if current is not None:
             return current
         config = settings()
-        repository: EvaluationRepository = (
+        repository: DecisionRepository = (
             PostgresEvaluationRepository(config.database_url, config.pg_schema)
             if config.database_url
             else MemoryEvaluationRepository()
@@ -37,12 +39,12 @@ def runtime_for(app: FastAPI) -> Runtime:
             if config.bus_url
             else None
         )
-        current = Runtime(repository, relay)
+        current = Runtime(repository, relay, DatabaseRuleSetStore(repository))
         app.state.decision_runtime = current
         return current
 
 
-def evaluation_repository(request: Request) -> EvaluationRepository:
+def evaluation_repository(request: Request) -> DecisionRepository:
     return runtime_for(request.app).repository
 
 
@@ -50,6 +52,8 @@ def evaluation_repository(request: Request) -> EvaluationRepository:
 async def lifespan(app: FastAPI):
     runtime = runtime_for(app)
     await asyncio.to_thread(runtime.repository.initialize)
+    await asyncio.to_thread(runtime.repository.seed_rules, FileRuleSetStore().seed_rows())
+    await asyncio.to_thread(runtime.rule_sets.preload)
     if runtime.relay:
         runtime.relay.start()
     try:
