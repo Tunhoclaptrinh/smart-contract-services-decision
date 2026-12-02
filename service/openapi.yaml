@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: decision
-  version: 0.4.0
+  version: 0.5.0
   description: >
     With JWKS_URL configured, authenticated requests read the current identity permission matrix;
     invalid or unavailable snapshots return 503 PERMISSIONS_UNAVAILABLE.
@@ -12,7 +12,7 @@ info:
     policy and engine build give the same decision (§ "Reproducibility" of each schema).
 
 
-    **Status: stage 3a, atomic persistence, decision queries and transactional outbox.** BTL-2026-v1 settles D2 (whole VND,
+    **Status: stage 3b, persisted rule catalog, atomic evaluations and transactional events.** BTL-2026-v1 settles D2 (whole VND,
     integer-ratio arithmetic, one final HALF_UP penalty rounding), D3 (CONDITION_INVALID holds),
     and D4 (Vietnamese calendar dates; HTTP timestamps require explicit offsets). Preserved MS0020
     examples are archival: their version, offset-free timestamps and legacy response fields are
@@ -34,6 +34,7 @@ security:
   - bearer: []
 tags:
   - name: evaluations
+  - name: rule-sets
 paths:
   /health:
     get:
@@ -368,11 +369,199 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "503": { description: STORAGE_UNAVAILABLE or PERMISSIONS_UNAVAILABLE }
 
+  /rule-sets:
+    get:
+      tags: [rule-sets]
+      operationId: listRuleSets
+      summary: List all rule-set versions in the service catalog
+      x-permission: engine:read
+      description: >
+        Global catalog (rule_sets has no organization column); evaluations remain organization-scoped.
+        Versions include their full scopes. Standard published versions are seeded once at startup.
+      responses:
+        "200":
+          description: Versions ordered by id and version
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Envelope" }
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: "#/components/schemas/RuleSetVersion" } }
+        "401": { description: AUTHENTICATION_REQUIRED or INVALID_SESSION }
+        "403": { description: PERMISSION_DENIED }
+        "503": { description: STORAGE_UNAVAILABLE or PERMISSIONS_UNAVAILABLE }
+    post:
+      tags: [rule-sets]
+      operationId: createRuleSet
+      summary: Create a validated draft rule-set version
+      x-permission: engine:datasets
+      description: >
+        Temporary write permission engine:datasets; a separate grant requires a parent-repository change.
+        No overwrite operation. Unknown fields and coercion are rejected by strict DTOs (400).
+        Compile every expression and run engine/safety.py before creating a DRAFT (422 RULE_SET_INVALID,
+        errors identify scopes and rule fields). Does not enqueue an event. The digest excludes status
+        and timestamps. A published (id, version) is immutable (409 RULE_VERSION_IMMUTABLE);
+        an existing draft conflicts with 409 RULE_SET_VERSION_EXISTS. Requires a caller organization.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RuleSetDraftInput" }
+      responses:
+        "200":
+          description: New DRAFT version
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Envelope" }
+                  - { type: object, properties: { data: { $ref: "#/components/schemas/RuleSetVersion" } } }
+        "400": { description: Invalid strict DTO; chassis field error codes }
+        "401": { description: AUTHENTICATION_REQUIRED or INVALID_SESSION }
+        "403": { description: PERMISSION_DENIED }
+        "409": { description: RULE_VERSION_IMMUTABLE or RULE_SET_VERSION_EXISTS }
+        "422":
+          description: RULE_SET_INVALID with errors by field
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "503": { description: STORAGE_UNAVAILABLE or PERMISSIONS_UNAVAILABLE }
+
+  /rule-sets/{id}/publish:
+    post:
+      tags: [rule-sets]
+      operationId: publishRuleSet
+      summary: Publish an existing safe draft version
+      x-permission: engine:datasets
+      description: >
+        Lock the version, run the same engine compiler/safety checks again and commit PUBLISHED plus
+        one rule_set.published outbox event in the same transaction. Unsafe versions remain DRAFT
+        (409 RULE_VERSION_UNSAFE with errors by field). Published versions cannot be republished or
+        overwritten (409 RULE_VERSION_IMMUTABLE), and no second event is created. The event uses
+        source decision, subject {resource: rule-sets, id}, caller organization/actor and data
+        {ruleSetId, version}; it has no recipientIds. Broker delivery uses the shared outbox relay.
+      parameters:
+        - { in: path, name: id, required: true, schema: { $ref: "#/components/schemas/RuleIdentifier" } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [version]
+              properties:
+                version: { $ref: "#/components/schemas/RuleIdentifier" }
+      responses:
+        "200":
+          description: Published immutable version, including publishedAt
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Envelope" }
+                  - { type: object, properties: { data: { $ref: "#/components/schemas/RuleSetVersion" } } }
+        "400": { description: Invalid strict DTO; chassis field error codes }
+        "401": { description: AUTHENTICATION_REQUIRED or INVALID_SESSION }
+        "403": { description: PERMISSION_DENIED }
+        "409":
+          description: RULE_VERSION_UNSAFE or RULE_VERSION_IMMUTABLE
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422": { description: RULE_SET_NOT_FOUND }
+        "503": { description: STORAGE_UNAVAILABLE or PERMISSIONS_UNAVAILABLE }
+
 components:
   securitySchemes:
     bearer: { type: http, scheme: bearer, bearerFormat: JWT }
 
   schemas:
+    RuleIdentifier:
+      type: string
+      minLength: 1
+      maxLength: 120
+      pattern: '^[A-Za-z0-9_.:-]+$'
+
+    RuleExpression:
+      type: string
+      minLength: 1
+      maxLength: 2048
+
+    RuleDraft:
+      type: object
+      additionalProperties: false
+      required: [ruleId, priority, conditionExpression, decision, reasonCode, penaltyAmountFormula, payableAmountFormula]
+      properties:
+        ruleId: { $ref: "#/components/schemas/RuleIdentifier" }
+        priority: { type: integer, minimum: 1, maximum: 1000000 }
+        conditionExpression: { $ref: "#/components/schemas/RuleExpression" }
+        decision: { enum: [RELEASE, HOLD, PENALTY, REJECT] }
+        reasonCode: { $ref: "#/components/schemas/RuleIdentifier" }
+        penaltyAmountFormula: { $ref: "#/components/schemas/RuleExpression" }
+        payableAmountFormula: { $ref: "#/components/schemas/RuleExpression" }
+
+    RuleScopeDraft:
+      type: object
+      additionalProperties: false
+      required: [milestoneType, rules]
+      properties:
+        milestoneType: { $ref: "#/components/schemas/RuleIdentifier" }
+        rules: { type: array, minItems: 1, maxItems: 100, items: { $ref: "#/components/schemas/RuleDraft" } }
+
+    RuleSetDraftInput:
+      type: object
+      additionalProperties: false
+      required: [id, version, scopes]
+      properties:
+        id: { $ref: "#/components/schemas/RuleIdentifier" }
+        version: { $ref: "#/components/schemas/RuleIdentifier" }
+        scopes:
+          type: object
+          minProperties: 1
+          maxProperties: 32
+          propertyNames: { $ref: "#/components/schemas/RuleIdentifier" }
+          additionalProperties: { $ref: "#/components/schemas/RuleScopeDraft" }
+
+    StoredRule:
+      type: object
+      description: Original engine column names are preserved in stored scopes.
+      additionalProperties: false
+      required: [rule_id, priority, condition_expression, decision, reason_code, penalty_amount_formula, payable_amount_formula, release_rule_code, active]
+      properties:
+        rule_id: { type: string }
+        priority: { type: string, pattern: '^[0-9]+$' }
+        condition_expression: { type: string }
+        decision: { enum: [RELEASE, HOLD, PENALTY, REJECT] }
+        reason_code: { type: string }
+        penalty_amount_formula: { type: string }
+        payable_amount_formula: { type: string }
+        release_rule_code: { type: string }
+        active: { const: 'TRUE' }
+
+    RuleSetVersion:
+      type: object
+      additionalProperties: false
+      required: [id, version, status, sha256, scopes, createdAt, publishedAt]
+      properties:
+        id: { $ref: "#/components/schemas/RuleIdentifier" }
+        version: { $ref: "#/components/schemas/RuleIdentifier" }
+        status: { enum: [DRAFT, PUBLISHED] }
+        sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+        createdAt: { type: string, format: date-time }
+        publishedAt: { type: [string, 'null'], format: date-time }
+        scopes:
+          type: object
+          additionalProperties:
+            type: object
+            additionalProperties: false
+            required: [milestoneType, rules]
+            properties:
+              milestoneType: { type: string }
+              rules: { type: array, items: { $ref: "#/components/schemas/StoredRule" } }
+
     Envelope:
       type: object
       required: [success, data, requestId]
