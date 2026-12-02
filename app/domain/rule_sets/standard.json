@@ -1,0 +1,123 @@
+{
+  "format": "SCW_SAMPLE_RULE_SETS_V1",
+  "ruleSets": [
+    {
+      "id": "R_GOODS_STD",
+      "version": "1.0.0",
+      "status": "PUBLISHED",
+      "milestoneTypes": [
+        "SIGNING",
+        "DELIVERY",
+        "ACCEPTANCE",
+        "WARRANTY"
+      ]
+    },
+    {
+      "id": "R_SERVICE_STD",
+      "version": "1.0.0",
+      "status": "PUBLISHED",
+      "milestoneTypes": [
+        "KICKOFF",
+        "INTERIM_DELIVERY",
+        "FINAL_ACCEPTANCE",
+        "WARRANTY_CLOSE"
+      ]
+    },
+    {
+      "id": "R_SOFTWARE_STD",
+      "version": "1.0.0",
+      "status": "PUBLISHED",
+      "milestoneTypes": [
+        "SIGNING",
+        "REQUIREMENTS_APPROVAL",
+        "UAT_PASS",
+        "GO_LIVE_ACCEPTANCE",
+        "WARRANTY_CLOSE"
+      ]
+    },
+    {
+      "id": "R_MAINTENANCE_STD",
+      "version": "1.0.0",
+      "status": "PUBLISHED",
+      "milestoneTypes": [
+        "ACTIVATION",
+        "SERVICE_COMPLETION",
+        "FINAL_ACCEPTANCE"
+      ]
+    }
+  ],
+  "rules": [
+    {
+      "rule_id": "B10",
+      "priority": "10",
+      "condition_expression": "open_dispute == TRUE",
+      "decision": "HOLD",
+      "reason_code": "OPEN_DISPUTE",
+      "penalty_amount_formula": "0",
+      "payable_amount_formula": "0"
+    },
+    {
+      "rule_id": "B20",
+      "priority": "20",
+      "condition_expression": "valid_rejection_event_count > 0",
+      "decision": "REJECT",
+      "reason_code": "REJECTION_PRESENT",
+      "penalty_amount_formula": "0",
+      "payable_amount_formula": "0"
+    },
+    {
+      "rule_id": "B30",
+      "priority": "30",
+      "condition_expression": "unauthorized_required_event_count > 0",
+      "decision": "HOLD",
+      "reason_code": "UNAUTHORIZED_EVENT",
+      "penalty_amount_formula": "0",
+      "payable_amount_formula": "0"
+    },
+    {
+      "rule_id": "B40",
+      "priority": "40",
+      "condition_expression": "required_event_completion_rate < 1.0",
+      "decision": "HOLD",
+      "reason_code": "MISSING_REQUIRED_EVENT",
+      "penalty_amount_formula": "0",
+      "payable_amount_formula": "0"
+    },
+    {
+      "rule_id": "B50",
+      "priority": "50",
+      "condition_expression": "approval_required == TRUE AND valid_approval_count < required_approval_quorum",
+      "decision": "HOLD",
+      "reason_code": "APPROVAL_QUORUM_NOT_MET",
+      "penalty_amount_formula": "0",
+      "payable_amount_formula": "0"
+    },
+    {
+      "rule_id": "B60",
+      "priority": "60",
+      "condition_expression": "late_penalty_applicable == TRUE AND actual_completion_date > due_date + grace_period_days",
+      "decision": "PENALTY",
+      "reason_code": "LATE_COMPLETION",
+      "penalty_amount_formula": "MIN(days_late_after_grace * penalty_rate_pct_per_day / 100 * planned_payment_vnd_mn, max_penalty_pct / 100 * planned_payment_vnd_mn)",
+      "payable_amount_formula": "MAX(0, planned_payment_vnd_mn - penalty_amount_vnd_mn)"
+    },
+    {
+      "rule_id": "B70",
+      "priority": "70",
+      "condition_expression": "all_required_conditions_met == TRUE AND open_dispute == FALSE AND valid_rejection_event_count == 0",
+      "decision": "RELEASE",
+      "reason_code": "ALL_CONDITIONS_MET",
+      "penalty_amount_formula": "0",
+      "payable_amount_formula": "planned_payment_vnd_mn"
+    },
+    {
+      "rule_id": "B80",
+      "priority": "80",
+      "condition_expression": "ELSE",
+      "decision": "HOLD",
+      "reason_code": "UNRESOLVED_CONDITION",
+      "penalty_amount_formula": "0",
+      "payable_amount_formula": "0"
+    }
+  ]
+}
