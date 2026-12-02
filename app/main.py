@@ -66,6 +66,9 @@ def create_app() -> FastAPI:
 
     app.include_router(api)
     # The service's own routers go here: app.include_router(evaluations.router), ...
+    from .routers import evaluations
+
+    app.include_router(evaluations.router)
     return app
 
 

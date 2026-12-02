@@ -103,3 +103,31 @@ khi đưa adapter HTTP vào image; không sửa Dockerfile trong PR feature này
 
 Golden dùng DATAPACK_DIR ngoài repo; thiếu biến thì SKIP. README có lệnh chạy, cách đổi trần và
 phân biệt số tiền nội bộ với dữ liệu triệu đồng nguồn ngoài. Không commit CSV/JSON Data Pack.
+
+
+## Giai đoạn 2 — adapter HTTP
+
+Đã có POST /api/v1/evaluations: DTO strict theo OpenAPI, kiểm tính nhất quán 422, require engine:evaluate
+qua auth hiện hành, FileRuleSetStore tra published ID/version/scope/hash rồi gọi engine. Không gọi
+execution, không lưu hoặc phát sự kiện ở giai đoạn 2. `persisted:false`, không evaluationId ở cả hai
+chế độ; thiếu dryRun vẫn chấm bình thường. Execution cần biết thiếu evaluationId là chưa lưu.
+
+WORKFLOW đã được nhóm trưởng chọn theo BR-B09, không dùng profile BTC_SUBMISSION cho API.
+Các x-pending danh tính execution khi gọi service và việc tái dùng evaluation trùng hash vẫn giữ.
+Giai đoạn 3 chỉ được bắt đầu sau khi PR 1 và 2 đã merge; cần kiểm khung outbox trước khi phát event.
+
+Tiền trả ra giữ tên amounts.payableVnd/penaltyVnd/plannedVnd và luôn là chuỗi đồng nguyên.
+rawPenaltyVnd bỏ khỏi required/response chính theo phê duyệt; trace.penalty.exact là tỷ số nguyên
+chính xác trước làm tròn. Confidence dùng {score,factors}, legalWarning >8 theo các quyết định mới.
+Những chỗ này đã cập nhật OpenAPI và cần TV4 cập nhật consumer. Không đổi nguyên liệu của ví dụ
+MS0020; ví dụ lịch sử không còn là request/response hợp lệ nguyên văn của phiên bản schema mới.
+
+main.py chỉ thêm import/include_router; Dockerfile chỉ thêm COPY engine engine theo duyệt trực tiếp.
+Auth/errors/config/permissions không đổi ở PR 2. Interface RuleSetStore sẵn cho DB, hiện bốn bộ luật
+mẫu 1.0.0/16 scope từ cấu trúc workflow sản phẩm, tám luật viết tay theo cơ chế/policy nguồn, không
+có bản ghi Data Pack. Thiếu id/version/scope/hash không được thay bằng giá trị tự chế.
+
+Kiểm tra endpoint: pytest thực sự ký JWT, dùng real engine và validate response qua JSON Schema của
+OpenAPI; có 200/400/401/403/422, D3/HOLD, lỗi luật/FAILED, dryRun/canonical hashes, điều kiện tranh
+chấp WORKFLOW, trần kỹ thuật, legalWarning, no DB/callback và các lỗi tra luật. Thêm PyYAML/jsonschema
+ở dev để CI kiểm hợp đồng. Kết quả, endpoint còn thiếu và việc bàn giao: PR_EVALUATIONS_2.md.
