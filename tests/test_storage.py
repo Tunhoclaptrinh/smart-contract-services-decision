@@ -126,6 +126,21 @@ def test_organization_filter_applies_to_reads_traces_and_duplicate_replays(
     assert table_counts(repository) == (1, 1, 1)
 
 
+def test_id_reads_return_only_the_requested_evaluation_and_organization(
+    repository, transaction_input
+):
+    write, event = transaction_input()
+    saved = repository.persist(write, event)
+    evaluation_id = saved["evaluationId"]
+
+    assert repository.evaluation_by_id(evaluation_id, "ORG_A") == saved
+    assert repository.trace_by_id(evaluation_id, "ORG_A") == saved["trace"]
+    assert repository.evaluation_by_id(evaluation_id, "ORG_B") is None
+    assert repository.trace_by_id(evaluation_id, "ORG_B") is None
+    assert repository.evaluation_by_id(str(uuid.uuid4()), "ORG_A") is None
+    assert repository.trace_by_id(str(uuid.uuid4()), "ORG_A") is None
+
+
 def test_latest_and_trace_choose_the_same_newest_evaluation(repository, transaction_input):
     first, event1 = transaction_input()
     second, event2 = transaction_input(

@@ -84,6 +84,8 @@ class OutboxItem:
 class EvaluationRepository(Protocol):
     def initialize(self) -> None: ...
     def persist(self, write: EvaluationWrite, event: dict) -> dict: ...
+    def evaluation_by_id(self, evaluation_id: str, organization_id: str) -> dict | None: ...
+    def trace_by_id(self, evaluation_id: str, organization_id: str) -> dict | None: ...
     def latest(self, milestone_id: str, organization_id: str) -> dict | None: ...
     def latest_trace(self, milestone_id: str, organization_id: str) -> dict | None: ...
     def pending(self) -> list[OutboxItem]: ...
@@ -180,6 +182,27 @@ class MemoryEvaluationRepository:
         with self._lock:
             row = self._latest(milestone_id, organization_id)
             return copy.deepcopy(row["resultJson"]) if row else None
+
+    def evaluation_by_id(self, evaluation_id: str, organization_id: str) -> dict | None:
+        with self._lock:
+            row = next(
+                (item for item in self._evaluations.values() if item["id"] == evaluation_id),
+                None,
+            )
+            if row is None or row["organizationId"] != organization_id:
+                return None
+            return copy.deepcopy(row["resultJson"])
+
+    def trace_by_id(self, evaluation_id: str, organization_id: str) -> dict | None:
+        with self._lock:
+            row = next(
+                (item for item in self._evaluations.values() if item["id"] == evaluation_id),
+                None,
+            )
+            if row is None or row["organizationId"] != organization_id:
+                return None
+            trace = self._traces.get(evaluation_id)
+            return copy.deepcopy(trace) if trace is not None else None
 
     def latest_trace(self, milestone_id: str, organization_id: str) -> dict | None:
         with self._lock:
@@ -423,6 +446,35 @@ class PostgresEvaluationRepository:
 
     def latest(self, milestone_id: str, organization_id: str) -> dict | None:
         return self._latest_value(milestone_id, organization_id)
+
+    def evaluation_by_id(self, evaluation_id: str, organization_id: str) -> dict | None:
+        try:
+            with self._connect() as connection:
+                row = connection.execute(
+                    self._query(
+                        'SELECT "resultJson" AS value FROM {schema}.evaluations '
+                        'WHERE id=%s AND "organizationId"=%s'
+                    ),
+                    (evaluation_id, organization_id),
+                ).fetchone()
+                return row["value"] if row else None
+        except psycopg.Error as exc:
+            raise StorageUnavailable() from exc
+
+    def trace_by_id(self, evaluation_id: str, organization_id: str) -> dict | None:
+        try:
+            with self._connect() as connection:
+                row = connection.execute(
+                    self._query(
+                        "SELECT t.trace AS value FROM {schema}.traces t "
+                        'JOIN {schema}.evaluations e ON t."evaluationId"=e.id '
+                        'WHERE e.id=%s AND e."organizationId"=%s'
+                    ),
+                    (evaluation_id, organization_id),
+                ).fetchone()
+                return row["value"] if row else None
+        except psycopg.Error as exc:
+            raise StorageUnavailable() from exc
 
     def latest_trace(self, milestone_id: str, organization_id: str) -> dict | None:
         return self._latest_value(milestone_id, organization_id, trace=True)

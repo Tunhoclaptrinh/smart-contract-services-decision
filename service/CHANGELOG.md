@@ -29,3 +29,5 @@ Thay đổi của service này; mới nhất ở trên.
 
 - Read current versioned permission grants from identity on authenticated requests when JWKS_URL is configured; fail closed on invalid or unavailable snapshots.
 - Validate scopes and role ceilings instead of retaining stale token or startup grants.
+- Add organization-scoped GET routes for a persisted evaluation and its trace by `evaluationId`; keep both milestone latest-read routes unchanged.
+- Remove obsolete `rawPenaltyVnd` and `engineAmounts` fields from the POST example; exact pre-rounding penalty remains in `trace.penalty.exact`.
