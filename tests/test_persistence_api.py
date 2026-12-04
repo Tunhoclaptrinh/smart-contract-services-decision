@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 from fastapi.testclient import TestClient
-from jsonschema import Draft202012Validator, FormatChecker
+from jsonschema import Draft202012Validator, FormatChecker, ValidationError
 from test_evaluations import api as api
 from test_evaluations import facts as facts
 from test_evaluations import response_schema as response_schema
@@ -114,8 +114,26 @@ def test_saved_result_and_trace_are_readable_and_replays_return_the_exact_origin
         "payableVnd": "500",
         "penaltyVnd": "0",
         "ruleSetVersion": "1.0.0",
+        "factsSha256": first["reproducibility"]["factsSha256"],
+        "decisionSha256": first["reproducibility"]["decisionSha256"],
         "recipientIds": [],
     }
+    assert event["data"]["factsSha256"] == first["reproducibility"]["factsSha256"]
+    assert event["data"]["decisionSha256"] == first["reproducibility"]["decisionSha256"]
+
+
+def test_event_schema_accepts_legacy_v1_and_rejects_invalid_hashes(api, facts, event_schema):
+    api[1](facts)
+    event = copy.deepcopy(runtime_for(api[0].app).repository.pending()[0].event)
+    event["data"].pop("factsSha256")
+    event["data"].pop("decisionSha256")
+    event_schema.validate(event)
+
+    for field in ("factsSha256", "decisionSha256"):
+        malformed = copy.deepcopy(event)
+        malformed["data"][field] = "invalid-hash"
+        with pytest.raises(ValidationError):
+            event_schema.validate(malformed)
 
 
 def test_dry_run_does_not_create_a_decision_trace_or_outbox(api, facts, keys):
@@ -306,6 +324,9 @@ def test_real_postgres_startup_persistence_dry_run_replay_and_reads(
         pending = postgres_repository.pending()
         assert len(pending) == 1
         event_schema.validate(pending[0].event)
+        event = pending[0].event
+        assert event["data"]["factsSha256"] == data["reproducibility"]["factsSha256"]
+        assert event["data"]["decisionSha256"] == data["reproducibility"]["decisionSha256"]
         with postgres_repository._connect() as connection:
             row = connection.execute(
                 postgres_repository._query(

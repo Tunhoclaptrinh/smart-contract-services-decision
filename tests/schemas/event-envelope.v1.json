@@ -70,6 +70,14 @@
       "type": "object",
       "description": "Type-specific body (events.json lists each type). Events that trigger notifications include recipientIds: string[] (user IDs chosen by the producing service).",
       "properties": {
+        "factsSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "decisionSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
         "recipientIds": {
           "type": "array",
           "items": { "type": "string", "minLength": 1 },

@@ -72,6 +72,8 @@ def persist_evaluation(
             "payableVnd": result["amounts"]["payableVnd"],
             "penaltyVnd": result["amounts"]["penaltyVnd"],
             "ruleSetVersion": result["reproducibility"]["ruleSet"]["version"],
+            "factsSha256": result["reproducibility"]["factsSha256"],
+            "decisionSha256": result["reproducibility"]["decisionSha256"],
             # Party ids are not declared notification user ids in SCW_MILESTONE_FACTS_V1.
             "recipientIds": [],
         },
