@@ -63,7 +63,7 @@ mở quyền qua tên role. engine:datasets là quyền ghi tạm đã duyệt; 
 
 | Loại | Transaction / dữ liệu |
 | --- | --- |
-| decision.made v1 | Cùng evaluation + trace; source decision, subject evaluations/evaluationId, actor người gọi đầu, org từ token, requestId; data milestoneId/evaluationId/decision/payableVnd/penaltyVnd/ruleSetVersion/recipientIds |
+| decision.made v1 | Cùng evaluation + trace; source decision, subject evaluations/evaluationId, actor người gọi đầu, org từ token, requestId; data milestoneId/evaluationId/decision/payableVnd/penaltyVnd/ruleSetVersion/recipientIds; factsSha256 là SHA-256 của facts đã lưu, decisionSha256 là SHA-256 của kết quả đánh giá đã lưu |
 
 | rule_set.published v1 | Cùng cập nhật PUBLISHED; source decision, subject rule-sets/id, actor/org/requestId; data ruleSetId/version, không recipientIds |
 

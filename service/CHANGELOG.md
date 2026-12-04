@@ -1,5 +1,11 @@
 # Changelog — decision
 
+## Phase 2.12 — Decision event hashes
+
+- Đưa factsSha256 và decisionSha256 từ evaluation đã lưu vào decision.made.data trong cùng transactional outbox.
+- Schema event v1 kiểm định dạng SHA-256 khi có hai trường này; không bắt buộc chúng với event v1 cũ.
+- Kiểm tra hai hash trong event của MemoryRepository và PostgreSQL; replay tiếp tục không phát event mới.
+
 ## 0.5.0 — Quản lý bộ luật (3b)
 
 - rule_sets có migration riêng và seed chuẩn PUBLISHED idempotent, giữ nguyên hashes/scopes.
