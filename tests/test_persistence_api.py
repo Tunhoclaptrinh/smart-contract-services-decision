@@ -2,10 +2,12 @@
 
 import copy
 import json
+import time
 import uuid
 from pathlib import Path
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator, FormatChecker
 from test_evaluations import api as api
@@ -30,6 +32,56 @@ def event_schema():
 
 def headers(keys, organization="B010", role="CONTRACT_OWNER"):
     return {"authorization": f"Bearer {token(keys, org=organization, role=role)}"}
+
+
+@pytest.fixture(scope="module")
+def evaluation_reader_schemas():
+    spec = yaml.safe_load(Path("service/openapi.yaml").read_text())
+    routes = {
+        "/evaluations/{evaluationId}": "evaluation",
+        "/evaluations/{evaluationId}/trace": "trace",
+    }
+    validators = {}
+    for path, name in routes.items():
+        operation = spec["paths"][path]["get"]
+        response_schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
+        validators[name] = Draft202012Validator(
+            {
+                "$ref": "#/components/schemas/Envelope",
+                "allOf": [response_schema],
+                "components": spec["components"],
+            },
+            format_checker=FormatChecker(),
+        )
+        assert operation["x-permission"] == "engine:read"
+        assert {"400", "401", "403", "404", "503"} <= set(operation["responses"])
+        example = operation["responses"]["200"]["content"]["application/json"]["example"]
+        validators[name].validate(example)
+    return validators
+
+
+def test_post_openapi_example_keeps_only_current_amount_and_trace_fields():
+    spec = yaml.safe_load(Path("service/openapi.yaml").read_text())
+    example = spec["paths"]["/evaluations"]["post"]["responses"]["200"]["content"][
+        "application/json"
+    ]["examples"]["penaltyMS0020"]["value"]["data"]
+    assert set(example["amounts"]) == {"plannedVnd", "payableVnd", "penaltyVnd"}
+    assert "rawPenaltyVnd" not in example["amounts"]
+    assert "engineAmounts" not in example["trace"]
+    assert example["trace"]["penalty"]["exact"] == "8100000/1"
+    evaluation_example = spec["paths"]["/evaluations/{evaluationId}"]["get"]["responses"]["200"][
+        "content"
+    ]["application/json"]["example"]["data"]
+    trace_example = spec["paths"]["/evaluations/{evaluationId}/trace"]["get"]["responses"]["200"][
+        "content"
+    ]["application/json"]["example"]["data"]
+    assert evaluation_example["reproducibility"]["decisionSha256"] == decision_digest(
+        evaluation_example
+    )
+    assert trace_example == {
+        **evaluation_example["trace"],
+        "evaluationId": evaluation_example["evaluationId"],
+    }
 
 
 def test_saved_result_and_trace_are_readable_and_replays_return_the_exact_original(
@@ -114,6 +166,87 @@ def test_latest_route_updates_only_for_new_facts(api, facts, keys):
     assert api[0].get("/api/v1/decisions/M1", headers=headers(keys)).json()["data"] == second
 
 
+def test_evaluation_and_trace_routes_pin_each_result_by_id(
+    api, facts, keys, evaluation_reader_schemas
+):
+    client, post = api
+    first = post(facts).json()["data"]
+    time.sleep(0.01)
+    next_facts = copy.deepcopy(facts)
+    next_facts["contract"]["autoReleaseAllowed"] = True
+    second = post(next_facts).json()["data"]
+    assert first["evaluationId"] != second["evaluationId"]
+    assert first["reproducibility"]["factsSha256"] != second["reproducibility"]["factsSha256"]
+
+    latest = client.get("/api/v1/decisions/M1", headers=headers(keys)).json()["data"]
+    assert latest == second
+    first_response = client.get(
+        f"/api/v1/evaluations/{first['evaluationId']}", headers=headers(keys)
+    )
+    assert first_response.status_code == 200
+    evaluation_reader_schemas["evaluation"].validate(first_response.json())
+    assert first_response.json()["data"] == first
+    second_response = client.get(
+        f"/api/v1/evaluations/{second['evaluationId']}", headers=headers(keys)
+    )
+    assert second_response.status_code == 200
+    evaluation_reader_schemas["evaluation"].validate(second_response.json())
+    assert second_response.json()["data"] == second
+
+    first_trace_response = client.get(
+        f"/api/v1/evaluations/{first['evaluationId']}/trace", headers=headers(keys)
+    )
+    second_trace_response = client.get(
+        f"/api/v1/evaluations/{second['evaluationId']}/trace", headers=headers(keys)
+    )
+    assert first_trace_response.status_code == second_trace_response.status_code == 200
+    evaluation_reader_schemas["trace"].validate(first_trace_response.json())
+    evaluation_reader_schemas["trace"].validate(second_trace_response.json())
+    first_trace = first_trace_response.json()["data"]
+    second_trace = second_trace_response.json()["data"]
+    assert first_trace == {**first["trace"], "evaluationId": first["evaluationId"]}
+    assert second_trace == {**second["trace"], "evaluationId": second["evaluationId"]}
+
+    assert post(facts).json()["data"] == first
+    assert client.get("/api/v1/decisions/M1", headers=headers(keys)).json()["data"] == second
+    assert len(runtime_for(client.app).repository.pending()) == 2
+
+
+@pytest.mark.parametrize(
+    "path_template",
+    ["/api/v1/evaluations/{evaluation_id}", "/api/v1/evaluations/{evaluation_id}/trace"],
+)
+def test_evaluation_id_routes_enforce_read_permission_and_organization_scope(
+    api, facts, keys, path_template
+):
+    client, post = api
+    evaluation_id = post(facts).json()["data"]["evaluationId"]
+    path = path_template.format(evaluation_id=evaluation_id)
+
+    assert client.get(path).status_code == 401
+    assert client.get(path, headers=headers(keys, role="SUPPLIER")).status_code == 403
+    assert client.get(path, headers=headers(keys, organization="")).status_code == 403
+    response = client.get(path, headers=headers(keys, organization="another-org"))
+    assert response.status_code == 404
+    assert response.json()["code"] == "DECISION_NOT_FOUND"
+    admin_response = client.get(
+        path,
+        headers=headers(keys, organization="another-org", role="ADMIN_AUDITOR"),
+    )
+    assert admin_response.status_code == 404
+    assert admin_response.json()["code"] == "DECISION_NOT_FOUND"
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    ["", "/trace"],
+)
+def test_evaluation_id_routes_return_404_for_unknown_ids(api, keys, suffix):
+    response = api[0].get(f"/api/v1/evaluations/{uuid.uuid4()}{suffix}", headers=headers(keys))
+    assert response.status_code == 404
+    assert response.json()["code"] == "DECISION_NOT_FOUND"
+
+
 def test_missing_organization_cannot_persist_but_dry_run_remains_available(api, facts, keys):
     authorization = headers(keys, organization="")
     assert api[0].post("/api/v1/evaluations", json=facts, headers=authorization).status_code == 403
@@ -148,8 +281,25 @@ def test_real_postgres_startup_persistence_dry_run_replay_and_reads(
             == data["trace"]
         )
         assert (
+            client.get(f"/api/v1/evaluations/{data['evaluationId']}", headers=headers(keys)).json()[
+                "data"
+            ]
+            == data
+        )
+        pinned_trace = client.get(
+            f"/api/v1/evaluations/{data['evaluationId']}/trace", headers=headers(keys)
+        ).json()["data"]
+        assert pinned_trace == {**data["trace"], "evaluationId": data["evaluationId"]}
+        assert (
             client.get(
                 "/api/v1/decisions/M1", headers=headers(keys, organization="another-org")
+            ).status_code
+            == 404
+        )
+        assert (
+            client.get(
+                f"/api/v1/evaluations/{data['evaluationId']}",
+                headers=headers(keys, organization="another-org"),
             ).status_code
             == 404
         )
@@ -190,6 +340,13 @@ def test_storage_failure_is_503_but_a_dry_run_still_needs_no_database(
             response = client.post("/api/v1/evaluations", json=facts, headers=headers(keys))
             assert response.status_code == 503
             assert response.json()["code"] == "STORAGE_UNAVAILABLE"
+            evaluation_id = "41173012-b6dc-486d-b35b-bce069d440d7"
+            for suffix in ["", "/trace"]:
+                response = client.get(
+                    f"/api/v1/evaluations/{evaluation_id}{suffix}", headers=headers(keys)
+                )
+                assert response.status_code == 503
+                assert response.json()["code"] == "STORAGE_UNAVAILABLE"
             facts["dryRun"] = True
             response = client.post("/api/v1/evaluations", json=facts, headers=headers(keys))
             assert response.status_code == 200

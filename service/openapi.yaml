@@ -174,7 +174,6 @@ paths:
                         plannedVnd: "900000000"
                         payableVnd: "891900000"
                         penaltyVnd: "8100000"
-                        rawPenaltyVnd: "8100000"
                       facts:
                         evidence: [EV00037, EV00038, EV00039]
                         requiredEventCount: 2
@@ -229,7 +228,7 @@ paths:
                           payment_percent: "40.00"
                           contract_value_vnd_mn: "2250"
                           auto_release_allowed: false
-                        engineAmounts: { payableMillion: "891.90", penaltyMillion: "8.10", rawPenaltyMillion: "8.10000" }
+                        penalty: { exact: "8100000/1" }
                       reproducibility:
                         factsSha256: eb6e10064022180505ed6ec41083717f9c5adb76760dc0f30f2092c82e79dee8
                         decisionSha256: 3447839eb34673dc8387ddf4498493c33d381df5add94c39e79d63ded880b8ad
@@ -313,6 +312,198 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+
+  /evaluations/{evaluationId}:
+    get:
+      tags: [evaluations]
+      operationId: getEvaluationById
+      summary: Read one stored evaluation by its ID
+      x-permission: engine:read
+      description: >
+        Reads exactly the persisted evaluation named by evaluationId, scoped to the caller's
+        organization. A missing ID and an ID owned by another organization both return
+        DECISION_NOT_FOUND; this route never substitutes the latest evaluation of a milestone.
+      parameters:
+        - in: path
+          name: evaluationId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: The exact stored Evaluation
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Envelope" }
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/Evaluation" }
+              example:
+                success: true
+                requestId: 6f1c2a9e-1b7d-4f0e-8a51-0d3c5b7e9f12
+                data:
+                  evaluationId: 0b6f7a52-3c1e-4f43-9d2a-6c1d2f7e8a90
+                  dryRun: false
+                  persisted: true
+                  milestoneId: M1
+                  contractId: C1
+                  evaluatedAt: "2026-01-16T00:00:00.000000Z"
+                  decision: PENALTY
+                  paysOut: true
+                  reasonCode: LATE_COMPLETION
+                  ruleId: R_GOODS_STD:DELIVERY:B60
+                  milestoneStatus: PAID_WITH_PENALTY
+                  selection: FIRST_MATCH
+                  amounts:
+                    plannedVnd: "500"
+                    payableVnd: "499"
+                    penaltyVnd: "1"
+                  facts:
+                    evidence: [E1]
+                    missing: []
+                    unauthorized: []
+                    duplicates: []
+                    unrelated: []
+                    voided: []
+                    quorum: 0
+                    issues: []
+                    notes: []
+                    warnings: []
+                    requiredEventCount: 1
+                    validRequiredEventCount: 1
+                    openDispute: false
+                    openDisputeIds: []
+                    validRejectionCount: 0
+                    approvalRequired: false
+                    validApprovalCount: 0
+                    completedAt: "2026-01-16T00:00:00.000000+07:00"
+                    daysLate: 1
+                    conditionsMet: [EVENT:DELIVERY, NO_OPEN_DISPUTE]
+                    missingConditions: []
+                  trace:
+                    rules:
+                      - { ruleId: R_GOODS_STD:DELIVERY:B10, outcome: NOT_MATCHED }
+                      - { ruleId: R_GOODS_STD:DELIVERY:B20, outcome: NOT_MATCHED }
+                      - { ruleId: R_GOODS_STD:DELIVERY:B30, outcome: NOT_MATCHED }
+                      - { ruleId: R_GOODS_STD:DELIVERY:B40, outcome: NOT_MATCHED }
+                      - { ruleId: R_GOODS_STD:DELIVERY:B50, outcome: NOT_MATCHED }
+                      - { ruleId: R_GOODS_STD:DELIVERY:B60, outcome: MATCHED }
+                      - { ruleId: R_GOODS_STD:DELIVERY:B70, outcome: NOT_EVALUATED }
+                      - { ruleId: R_GOODS_STD:DELIVERY:B80, outcome: NOT_EVALUATED }
+                    variables:
+                      open_dispute: false
+                      valid_rejection_event_count: "0"
+                      unauthorized_required_event_count: "0"
+                      required_event_completion_rate: "1"
+                      approval_required: false
+                      valid_approval_count: "0"
+                      required_approval_quorum: "0"
+                      late_penalty_applicable: true
+                      actual_completion_date: "2026-01-16"
+                      due_date: "2026-01-10"
+                      grace_period_days: "5"
+                      all_required_conditions_met: true
+                      planned_payment_vnd_mn: "500"
+                      days_late_after_grace: "1"
+                      penalty_rate_pct_per_day: "0.10"
+                      max_penalty_pct: "8.00"
+                      invoice_required: false
+                      hold_on_open_dispute: true
+                      payment_percent: "100"
+                      contract_value_vnd_mn: "500"
+                      auto_release_allowed: false
+                    penalty: { exact: "1/2" }
+                  reproducibility:
+                    factsSha256: 7fb4814f35bfe239f4775445580bbcc2364de24dfb61be772169b2fb4219a4d8
+                    decisionSha256: 45b22a48df6811b3e56c5c7a3979682d1ba13d8e774dc7da114b7bbc0184f436
+                    ruleSet:
+                      id: R_GOODS_STD
+                      version: "1.0.0"
+                      sha256: fcb014a7a88c8a74dfa238c4e69cd058e47d389e83abae14e67fab194e70bd8d
+                    policy:
+                      id: CASE4_BTC
+                      version: "2.0.0"
+                      hash: b99b203c96918b626460f433985d220e6e90f97f16282d75cfa88cae9d457a03
+                      switches: [strict_resolution]
+                    engine:
+                      specVersion: "1.2"
+                      build: d5e1a18160fde8e63a75bab617bce87d78ffe76a9fdddd3fb6a6c9458e09a2d6
+                  confidence: { score: "0.95", factors: [LATENESS_BOUNDARY] }
+        "400": { description: Invalid evaluationId UUID, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+        "401": { description: AUTHENTICATION_REQUIRED or INVALID_SESSION, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+        "403": { description: PERMISSION_DENIED, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+        "404": { description: DECISION_NOT_FOUND for a missing or out-of-organization evaluation, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+        "503": { description: STORAGE_UNAVAILABLE or PERMISSIONS_UNAVAILABLE, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+
+  /evaluations/{evaluationId}/trace:
+    get:
+      tags: [evaluations]
+      operationId: getEvaluationTraceById
+      summary: Read the trace linked to one Evaluation ID
+      x-permission: engine:read
+      description: >
+        Reads the trace through its evaluationId foreign-key relationship and checks the same
+        organization scope as the Evaluation. The response repeats evaluationId so clients can
+        verify the association. It never uses the latest evaluation of a milestone.
+      parameters:
+        - in: path
+          name: evaluationId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: The trace stored for the exact Evaluation
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Envelope" }
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/EvaluationTraceById" }
+              example:
+                success: true
+                requestId: 6f1c2a9e-1b7d-4f0e-8a51-0d3c5b7e9f12
+                data:
+                  evaluationId: 0b6f7a52-3c1e-4f43-9d2a-6c1d2f7e8a90
+                  rules:
+                    - { ruleId: R_GOODS_STD:DELIVERY:B10, outcome: NOT_MATCHED }
+                    - { ruleId: R_GOODS_STD:DELIVERY:B20, outcome: NOT_MATCHED }
+                    - { ruleId: R_GOODS_STD:DELIVERY:B30, outcome: NOT_MATCHED }
+                    - { ruleId: R_GOODS_STD:DELIVERY:B40, outcome: NOT_MATCHED }
+                    - { ruleId: R_GOODS_STD:DELIVERY:B50, outcome: NOT_MATCHED }
+                    - { ruleId: R_GOODS_STD:DELIVERY:B60, outcome: MATCHED }
+                    - { ruleId: R_GOODS_STD:DELIVERY:B70, outcome: NOT_EVALUATED }
+                    - { ruleId: R_GOODS_STD:DELIVERY:B80, outcome: NOT_EVALUATED }
+                  variables:
+                    open_dispute: false
+                    valid_rejection_event_count: "0"
+                    unauthorized_required_event_count: "0"
+                    required_event_completion_rate: "1"
+                    approval_required: false
+                    valid_approval_count: "0"
+                    required_approval_quorum: "0"
+                    late_penalty_applicable: true
+                    actual_completion_date: "2026-01-16"
+                    due_date: "2026-01-10"
+                    grace_period_days: "5"
+                    all_required_conditions_met: true
+                    planned_payment_vnd_mn: "500"
+                    days_late_after_grace: "1"
+                    penalty_rate_pct_per_day: "0.10"
+                    max_penalty_pct: "8.00"
+                    invoice_required: false
+                    hold_on_open_dispute: true
+                    payment_percent: "100"
+                    contract_value_vnd_mn: "500"
+                    auto_release_allowed: false
+                  penalty: { exact: "1/2" }
+        "400": { description: Invalid evaluationId UUID, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+        "401": { description: AUTHENTICATION_REQUIRED or INVALID_SESSION, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+        "403": { description: PERMISSION_DENIED, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+        "404": { description: DECISION_NOT_FOUND for a missing or out-of-organization trace, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+        "503": { description: STORAGE_UNAVAILABLE or PERMISSIONS_UNAVAILABLE, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
 
   /decisions/{milestoneId}:
     get:
@@ -986,6 +1177,14 @@ components:
           description: "Exact capped reference penalty before rounding, independent of the winning rule; a ratio, not an API money amount."
           properties:
             exact: { type: string, pattern: '^[0-9]+/[1-9][0-9]*$', description: "Reduced numerator/denominator using integer strings." }
+
+    EvaluationTraceById:
+      allOf:
+        - { $ref: "#/components/schemas/EvaluationTrace" }
+        - type: object
+          required: [evaluationId]
+          properties:
+            evaluationId: { type: string, format: uuid, description: The Evaluation whose trace is returned. }
 
     Reproducibility:
       type: object

@@ -1,5 +1,7 @@
 """Authenticated evaluations and organization-scoped decision queries."""
 
+from uuid import UUID
+
 from fastapi import APIRouter, Depends, Request
 
 from app.auth import Actor, require
@@ -84,6 +86,46 @@ def latest_decision_trace(
     if result is None:
         raise Problem(404, "DECISION_NOT_FOUND")
     return ok(request, result)
+
+
+@router.get(
+    "/evaluations/{evaluationId}",
+    operation_id="getEvaluationById",
+    openapi_extra={"x-permission": "engine:read"},
+)
+def evaluation_by_id(
+    evaluationId: UUID,
+    request: Request,
+    who: Actor = Depends(read_permission),
+    repository: EvaluationRepository = Depends(evaluation_repository),
+):
+    try:
+        result = repository.evaluation_by_id(str(evaluationId), organization(who))
+    except StorageUnavailable as exc:
+        raise Problem(503, "STORAGE_UNAVAILABLE") from exc
+    if result is None:
+        raise Problem(404, "DECISION_NOT_FOUND")
+    return ok(request, result)
+
+
+@router.get(
+    "/evaluations/{evaluationId}/trace",
+    operation_id="getEvaluationTraceById",
+    openapi_extra={"x-permission": "engine:read"},
+)
+def evaluation_trace_by_id(
+    evaluationId: UUID,
+    request: Request,
+    who: Actor = Depends(read_permission),
+    repository: EvaluationRepository = Depends(evaluation_repository),
+):
+    try:
+        trace = repository.trace_by_id(str(evaluationId), organization(who))
+    except StorageUnavailable as exc:
+        raise Problem(503, "STORAGE_UNAVAILABLE") from exc
+    if trace is None:
+        raise Problem(404, "DECISION_NOT_FOUND")
+    return ok(request, {**trace, "evaluationId": str(evaluationId)})
 
 
 router.include_router(rule_sets_router)

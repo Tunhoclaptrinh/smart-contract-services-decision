@@ -25,8 +25,8 @@
 | app/domain/rule_sets.py, rule_sets/standard.json | FileRuleSetStore chỉ seed một lần; DatabaseRuleSetStore đọc DB/cache bản immutable, giữ hash chuẩn cũ |
 | app/domain/rule_management.py, app/routers/rule_sets.py | DTO strict, compiler/safety, catalog draft/publish với quyền engine:datasets tạm |
 | app/domain/migrations/002_rule_sets.sql | Bảng rule_sets khóa id/version; DRAFT/PUBLISHED |
-| app/routers/evaluations.py | POST chấm/lưu; GET latest và trace, require theo ma trận hiện hành |
-| tests/test_storage.py, test_persistence_api.py, test_outbox.py | Cùng contract cho memory/PG17 thật, rollback, concurrency, tenant scope, event schema, relay lifecycle |
+| app/routers/evaluations.py | POST chấm/lưu; GET Evaluation/trace mới nhất và GET theo evaluationId, require theo ma trận hiện hành |
+| tests/test_storage.py, test_persistence_api.py, test_outbox.py | Cùng contract cho memory/PG17 thật, rollback, concurrency, tenant scope, Evaluation A/B pinning, event schema, relay lifecycle |
 | tests/test_rule_sets_api.py | Memory/PG: seed/hash, DTO/OpenAPI, compiler/safety, quyền, immutable, publish atomic/concurrent và khởi động lại |
 | tests/schemas/event-envelope.v1.json | Bản nguyên văn schema v1 từ repo cha để CI riêng service vẫn kiểm được phong bì |
 
@@ -35,7 +35,7 @@
 | Bảng | Nội dung / bất biến |
 | --- | --- |
 | evaluations | UUID, milestone/contract/org, rule set ID/version/hash, facts/decision hashes, decision, tiền text nguyên đồng, legalWarning, confidence, factsJson/resultJson, createdAt, actor |
-| traces | evaluationId FK, trace jsonb; ghi cùng evaluation |
+| traces | evaluationId FK, trace jsonb; ghi cùng evaluation; truy vấn đúng evaluationId |
 | outbox | UUID sự kiện, event jsonb, attempts, sentAt; không xoá bản đã gửi |
 | rule_sets | id/version PK, status DRAFT/PUBLISHED, sha256, scopes jsonb, createdAt, publishedAt; published bất biến |
 
@@ -51,6 +51,8 @@ kho bền vững. Migrations không phụ thuộc Data Pack hoặc schema của 
 | POST /evaluations | engine:evaluate | Mặc định/false lưu atomic, persisted:true + evaluationId; dryRun:true không ghi/phát; 400/422 facts/luật, 403 thiếu org, 404 replay khác org, 503 STORAGE_UNAVAILABLE |
 | GET /decisions/{milestoneId} | engine:read | Kết quả mới nhất của org, 404 DECISION_NOT_FOUND |
 | GET /decisions/{milestoneId}/trace | engine:read | Trace của đúng bản mới nhất, cùng lọc org và 404 |
+| GET /evaluations/{evaluationId} | engine:read | Evaluation đã lưu theo đúng UUID; lọc org; ID không tồn tại hoặc ngoài org cùng trả 404 DECISION_NOT_FOUND |
+| GET /evaluations/{evaluationId}/trace | engine:read | Trace qua khóa evaluationId; response có evaluationId; lọc org và cùng mã 404 |
 | GET /rule-sets | engine:read | Catalog chung; đầy đủ phiên bản/scopes |
 | POST /rule-sets | engine:datasets | Tạo DRAFT sau compile/safety; strict DTO 400, RULE_SET_INVALID 422, trùng version 409 |
 | POST /rule-sets/{id}/publish | engine:datasets | Compile/safety lại; cập nhật + outbox atomic, unsafe/immutable 409, thiếu version 422 |
