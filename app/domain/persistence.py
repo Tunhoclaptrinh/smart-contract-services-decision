@@ -42,14 +42,33 @@ def organization(who: Actor) -> str:
     return who.organization_id
 
 
+def _validated_recipient_ids(recipient_ids: list[str] | None) -> list[str]:
+    if recipient_ids is None:
+        return []
+    if not isinstance(recipient_ids, list):
+        raise ValueError("Recipient ids must be a list")
+
+    unique: list[str] = []
+    seen: set[str] = set()
+    for recipient_id in recipient_ids:
+        if not isinstance(recipient_id, str) or not recipient_id.strip():
+            raise ValueError("Recipient ids must be non-empty strings")
+        if recipient_id not in seen:
+            seen.add(recipient_id)
+            unique.append(recipient_id)
+    return unique
+
+
 def persist_evaluation(
     draft: dict,
     body: EvaluationRequest,
     who: Actor,
     request_id: str,
     repository: EvaluationRepository,
+    recipient_ids: list[str] | None = None,
 ) -> dict:
     owner = organization(who)
+    recipients = _validated_recipient_ids(recipient_ids)
     result = copy.deepcopy(draft)
     result["evaluationId"] = str(uuid.uuid4())
     result["persisted"] = True
@@ -74,8 +93,8 @@ def persist_evaluation(
             "ruleSetVersion": result["reproducibility"]["ruleSet"]["version"],
             "factsSha256": result["reproducibility"]["factsSha256"],
             "decisionSha256": result["reproducibility"]["decisionSha256"],
-            # Party ids are not declared notification user ids in SCW_MILESTONE_FACTS_V1.
-            "recipientIds": [],
+            # Notifications are event metadata, never part of the hashed fact bundle.
+            "recipientIds": recipients,
         },
     }
     return repository.persist(

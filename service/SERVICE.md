@@ -49,6 +49,7 @@ kho bền vững. Migrations không phụ thuộc Data Pack hoặc schema của 
 | Phương thức / đường dẫn | Quyền | Hành vi / lỗi |
 | --- | --- | --- |
 | POST /evaluations | engine:evaluate | Mặc định/false lưu atomic, persisted:true + evaluationId; dryRun:true không ghi/phát; 400/422 facts/luật, 403 thiếu org, 404 replay khác org, 503 STORAGE_UNAVAILABLE |
+| POST /internal/execution/evaluations | `x-execution-key` nội bộ | Nhận `{facts, notification.members}`; dùng tổ chức bên mua trong facts, chọn BUYER đúng sequence; thiếu/sai khoá 403, chưa cấu hình khoá 503; replay giữ event và người nhận đầu tiên |
 | GET /decisions/{milestoneId} | engine:read | Kết quả mới nhất của org, 404 DECISION_NOT_FOUND |
 | GET /decisions/{milestoneId}/trace | engine:read | Trace của đúng bản mới nhất, cùng lọc org và 404 |
 | GET /evaluations/{evaluationId} | engine:read | Evaluation đã lưu theo đúng UUID; lọc org; ID không tồn tại hoặc ngoài org cùng trả 404 DECISION_NOT_FOUND |
@@ -65,12 +66,13 @@ mở quyền qua tên role. engine:datasets là quyền ghi tạm đã duyệt; 
 
 | Loại | Transaction / dữ liệu |
 | --- | --- |
-| decision.made v1 | Cùng evaluation + trace; source decision, subject evaluations/evaluationId, actor người gọi đầu, org từ token, requestId; data milestoneId/evaluationId/decision/payableVnd/penaltyVnd/ruleSetVersion/recipientIds; factsSha256 là SHA-256 của facts đã lưu, decisionSha256 là SHA-256 của kết quả đánh giá đã lưu |
+| decision.made v1 | Cùng evaluation + trace; source decision, subject evaluations/evaluationId, actor từ JWT hoặc service:execution, org từ JWT hoặc buyerId trong facts, requestId; data milestoneId/evaluationId/decision/payableVnd/penaltyVnd/ruleSetVersion/recipientIds; factsSha256 là SHA-256 của facts đã lưu, decisionSha256 là SHA-256 của kết quả đánh giá đã lưu |
 
 | rule_set.published v1 | Cùng cập nhật PUBLISHED; source decision, subject rule-sets/id, actor/org/requestId; data ruleSetId/version, không recipientIds |
 
-RecipientIds hiện [] vì facts không có trường user ID người nhận; không suy mã tổ chức hoặc party
-thành user ID. Không phát sự kiện cho dry run, replay hoặc seed luật chuẩn.
+API công khai dùng recipientIds `[]`; API nội bộ lấy userId từ notification.members của Execution,
+chỉ chọn BUYER có milestones chứa đúng sequence, loại trùng theo thứ tự. Metadata thông báo nằm
+ngoài facts và hai mã băm. Không phát sự kiện cho dry run, replay hoặc seed luật chuẩn.
 
 Relay aio-pika lên scw.events (topic/durable), routing key type, message persistent, publisher confirms;
 chỉ đánh sentAt khi broker nhận. Lỗi tăng attempts và retry sau OUTBOX_INTERVAL_MS, không làm POST
@@ -90,7 +92,7 @@ lô; delivery at-least-once, consumer dedupe theo event ID khi crash ở cửa s
 - Publish dùng row lock, trạng thái + outbox một transaction; published không sửa hoặc công bố lại.
 - Catalog dùng chung vì bảng không có org; engine:datasets tạm cho ghi, engine:read cho đọc.
 - Cache chỉ bản PUBLISHED immutable từ DB; preload khi khởi động, cache miss tra DB, không cache draft.
-- Giữ x-pending còn lại (đặc biệt danh tính service-to-service execution); không tự phát loại token mới.
+- Execution dùng khoá nội bộ đã chốt ở repo cha; route JWT công khai giữ quyền hiện hành.
 
 ## Cải tiến so với bản cũ
 
