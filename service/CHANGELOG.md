@@ -1,5 +1,11 @@
 # Changelog — decision
 
+## Phase 2.13 — Execution internal evaluations
+
+- Thêm route nội bộ nhận facts và notification.members, xác thực bằng EXECUTION_DECISION_KEY qua x-execution-key.
+- Ghi actor service:execution trong tổ chức bên mua; chọn userId BUYER được phân công đúng sequence cho decision.made.
+- Replay giữ người nhận của event đầu tiên; API công khai và schema facts giữ nguyên.
+
 ## Phase 2.12 — Decision event hashes
 
 - Đưa factsSha256 và decisionSha256 từ evaluation đã lưu vào decision.made.data trong cùng transactional outbox.
