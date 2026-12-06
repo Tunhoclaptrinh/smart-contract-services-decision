@@ -48,7 +48,7 @@ def repository(request):
 
 @pytest.fixture()
 def transaction_input(facts):
-    def build(changes=None):
+    def build(changes=None, recipient_ids=None):
         data = copy.deepcopy(facts)
         if changes:
             changes(data)
@@ -62,7 +62,14 @@ def transaction_input(facts):
                 return write.result
 
         actor = Actor("u1", "", "", "CONTRACT_OWNER", "ORG_A", None, ("engine:evaluate",))
-        persist_evaluation(draft, body, actor, "transaction-test", Capture())
+        persist_evaluation(
+            draft,
+            body,
+            actor,
+            "transaction-test",
+            Capture(),
+            recipient_ids=recipient_ids,
+        )
         return captured[0]
 
     return build
@@ -91,6 +98,62 @@ def test_atomic_save_reuses_the_exact_original_record(repository, transaction_in
     assert repository.pending()[0].event == first_event
     assert repository.latest("M1", "ORG_A") == saved
     assert repository.latest_trace("M1", "ORG_A") == saved["trace"]
+
+
+def test_notification_is_separate_and_first_recipient_list_survives_replay(
+    repository, transaction_input
+):
+    first_write, first_event = transaction_input(recipient_ids=["buyer-user-001"])
+    retry_write, retry_event = transaction_input(recipient_ids=["buyer-user-002"])
+
+    assert "notification" not in first_write.facts
+    assert "recipientIds" not in first_write.facts
+    assert first_write.facts == retry_write.facts
+    assert first_write.key == retry_write.key
+    assert (
+        first_write.result["reproducibility"]["factsSha256"]
+        == retry_write.result["reproducibility"]["factsSha256"]
+    )
+    expected_digest = first_write.result["reproducibility"]["decisionSha256"]
+
+    for recipients in (
+        [],
+        ["buyer-user-001"],
+        ["buyer-user-002", "buyer-user-003"],
+    ):
+        with_notification_metadata = copy.deepcopy(first_write.result)
+        with_notification_metadata["recipientIds"] = recipients
+
+        assert decision_digest(with_notification_metadata) == expected_digest
+    assert first_event["data"]["recipientIds"] == ["buyer-user-001"]
+    assert retry_event["data"]["recipientIds"] == ["buyer-user-002"]
+
+    saved = repository.persist(first_write, first_event)
+    replayed = repository.persist(retry_write, retry_event)
+
+    assert replayed == saved
+    assert table_counts(repository) == (1, 1, 1)
+    assert repository.pending()[0].event == first_event
+    assert repository.pending()[0].event["data"]["recipientIds"] == ["buyer-user-001"]
+
+
+def test_recipient_ids_default_empty_and_dedupe_preserves_order(transaction_input):
+    _, empty_event = transaction_input()
+    _, duplicate_event = transaction_input(
+        recipient_ids=["buyer-user-001", "buyer-user-002", "buyer-user-001"]
+    )
+
+    assert empty_event["data"]["recipientIds"] == []
+    assert duplicate_event["data"]["recipientIds"] == [
+        "buyer-user-001",
+        "buyer-user-002",
+    ]
+
+
+def test_invalid_recipient_ids_are_rejected_before_persistence(transaction_input):
+    for recipient_ids in ([""], ["   "], [123], [None], "buyer-user-001"):
+        with pytest.raises(ValueError):
+            transaction_input(recipient_ids=recipient_ids)
 
 
 def test_concurrent_replays_only_create_one_evaluation_trace_and_event(

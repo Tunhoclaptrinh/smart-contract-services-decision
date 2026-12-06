@@ -44,16 +44,71 @@ paths:
         "200": { description: "`{ status: ok, service, storage, storageLatencyMs, uptimeSeconds }`" }
         "503": { description: "STORAGE_UNAVAILABLE" }
 
+  /internal/execution/evaluations:
+    post:
+      tags: [evaluations]
+      operationId: evaluateInternalExecutionMilestone
+      summary: Evaluate facts submitted by Execution with notification members
+      description: >
+        Direct internal call using EXECUTION_DECISION_KEY, never routed through the gateway.
+        The buyer organization is facts.contract.buyerId. Notification members remain outside
+        SCW_MILESTONE_FACTS_V1 and its factsSha256. Only BUYER userIds assigned to the current
+        milestone sequence enter decision.made.data.recipientIds. Replay retains the original event.
+      security: []
+      x-internal: true
+      parameters:
+        - in: header
+          name: x-execution-key
+          required: true
+          schema: { type: string, minLength: 32 }
+        - in: header
+          name: x-request-id
+          required: false
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [facts, notification]
+              properties:
+                facts: { $ref: "#/components/schemas/EvaluationRequest" }
+                notification:
+                  type: object
+                  additionalProperties: false
+                  required: [members]
+                  properties:
+                    members:
+                      type: array
+                      items:
+                        type: object
+                        required: [userId, side, milestones]
+                        properties:
+                          userId: { type: string, minLength: 1 }
+                          side: { type: string, enum: [BUYER, SUPPLIER] }
+                          milestones:
+                            anyOf:
+                              - type: array
+                                items: { type: integer, minimum: 1 }
+                              - type: "null"
+      responses:
+        "200": { description: Evaluation result in the standard success envelope }
+        "400": { description: Invalid facts or notification members }
+        "403": { description: PERMISSION_DENIED for a missing or invalid service key }
+        "404": { description: DECISION_NOT_FOUND on cross-organization replay }
+        "422": { description: Invalid facts or rule set }
+        "503": { description: CONFIGURATION_INVALID or STORAGE_UNAVAILABLE }
+
   /evaluations:
     post:
       tags: [evaluations]
       operationId: evaluateMilestone
       summary: Evaluate one milestone from its fact bundle
       description: >
-        Called by execution after each action on a milestone (evidence, approval, rejection,
-        dispute, exception decision), with a 2 s timeout (PHAN_TICH_THIET_KE.md §7); execution keeps
-        the milestone `PENDING_EVALUATION` when decision does not answer (S3). Also called by a
-        reviewer for a dry run.
+        Called with a user JWT carrying engine:evaluate. Execution uses the separate
+        /internal/execution/evaluations route with its service key. Reviewers can use dryRun.
 
 
         The bundle carries every fact the engine reads, so decision never calls back into
@@ -78,9 +133,6 @@ paths:
         A rule that cannot be evaluated does not fail the request: the engine falls back as its
         policy says and reports it in `selection` and `trace.rules[].outcome = FAILED`.
       x-permission: engine:evaluate
-      x-pending: [LEAD]
-      x-pending-notes:
-        - "LEAD: identity of execution when it calls this route (service-to-service token); today only user tokens carry engine:evaluate (CONTRACT_OWNER, FINANCE_APPROVER, ADMIN_AUDITOR)."
       requestBody:
         required: true
         content:
