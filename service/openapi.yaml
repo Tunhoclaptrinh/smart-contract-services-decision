@@ -3,6 +3,10 @@ info:
   title: decision
   version: 0.5.0
   description: >
+    Administrator-defined milestone types absent from all scopes of a pinned release use its
+    eight common rules. The scope must be <ruleSetId>:<milestone.type>; known types with an
+    invalid scope remain 422. Release contents and hashes are unchanged; ambiguous common
+    rules return RULE_SCOPE_NOT_FOUND.
     With JWKS_URL configured, authenticated requests read the current identity permission matrix;
     invalid or unavailable snapshots return 503 PERMISSIONS_UNAVAILABLE.
     Decision service (TV5). Evaluates one milestone from its fact bundle against one published,

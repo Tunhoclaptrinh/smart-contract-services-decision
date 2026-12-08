@@ -29,7 +29,7 @@ class RuleScope:
 
 class RuleSetStore(Protocol):
     def resolve(
-        self, rule_set_id: str, version: str, scope: str, sha256: str = ""
+        self, rule_set_id: str, version: str, scope: str, sha256: str = "", milestone_type: str = ""
     ) -> RuleScope: ...
 
 
@@ -79,7 +79,9 @@ class FileRuleSetStore:
             for entry, scopes, digest in self._versions.values()
         ]
 
-    def resolve(self, rule_set_id: str, version: str, scope: str, sha256: str = "") -> RuleScope:
+    def resolve(
+        self, rule_set_id: str, version: str, scope: str, sha256: str = "", milestone_type: str = ""
+    ) -> RuleScope:
         found = self._versions.get((rule_set_id, version))
         if found is None:
             raise RuleSetUnavailable("RULE_SET_NOT_FOUND", "ruleSet")
@@ -88,14 +90,21 @@ class FileRuleSetStore:
             raise RuleSetUnavailable("RULE_SET_UNPUBLISHED", "ruleSet")
         if sha256 and sha256 != digest:
             raise RuleSetUnavailable("RULE_SET_HASH_MISMATCH", "ruleSet.sha256")
-        if scope not in scopes:
-            raise RuleSetUnavailable("RULE_SCOPE_NOT_FOUND", "milestone.ruleScope")
+        selected = select_scope(
+            {
+                name: {"milestoneType": name.rsplit(":", 1)[1], "rules": rules}
+                for name, rules in scopes.items()
+            },
+            rule_set_id,
+            scope,
+            milestone_type,
+        )
         return RuleScope(
             rule_set_id,
             version,
             digest,
-            scope.rsplit(":", 1)[1],
-            tuple(dict(rule) for rule in scopes[scope]),
+            selected["milestoneType"],
+            tuple(dict(rule) for rule in selected["rules"]),
         )
 
 
@@ -118,7 +127,9 @@ class DatabaseRuleSetStore:
                 }
             )
 
-    def resolve(self, rule_set_id: str, version: str, scope: str, sha256: str = "") -> RuleScope:
+    def resolve(
+        self, rule_set_id: str, version: str, scope: str, sha256: str = "", milestone_type: str = ""
+    ) -> RuleScope:
         key = rule_set_id, version
         with self._lock:
             row = self._published.get(key)
@@ -130,11 +141,9 @@ class DatabaseRuleSetStore:
             raise RuleSetUnavailable("RULE_SET_UNPUBLISHED", "ruleSet")
         if sha256 and sha256 != row["sha256"]:
             raise RuleSetUnavailable("RULE_SET_HASH_MISMATCH", "ruleSet.sha256")
-        if scope not in row["scopes"]:
-            raise RuleSetUnavailable("RULE_SCOPE_NOT_FOUND", "milestone.ruleScope")
+        selected = select_scope(row["scopes"], rule_set_id, scope, milestone_type)
         with self._lock:
             self._published.setdefault(key, json_copy(row))
-        selected = row["scopes"][scope]
         return RuleScope(
             rule_set_id,
             version,
@@ -142,3 +151,44 @@ class DatabaseRuleSetStore:
             selected["milestoneType"],
             tuple(json_copy(selected["rules"])),
         )
+
+
+def select_scope(scopes: dict, rule_set_id: str, scope: str, milestone_type: str) -> dict:
+    """Derive only an unknown type's eight rules shared by every scope in this release."""
+    if scope in scopes:
+        return scopes[scope]
+    if (
+        not milestone_type
+        or scope != f"{rule_set_id}:{milestone_type}"
+        or any(value["milestoneType"] == milestone_type for value in scopes.values())
+    ):
+        raise RuleSetUnavailable("RULE_SCOPE_NOT_FOUND", "milestone.ruleScope")
+    # Strip only scope-dependent identifiers, preserving every business field for comparison.
+    common: dict[bytes, dict] | None = None
+    for name, value in scopes.items():
+        normalized = {}
+        for rule in value["rules"]:
+            prefix = f"{name}:"
+            if not rule["rule_id"].startswith(prefix):
+                continue
+            candidate = {**rule, "rule_id": rule["rule_id"][len(prefix) :]}
+            candidate.pop("release_rule_code", None)
+            normalized[canonical(candidate)] = candidate
+        common = (
+            normalized
+            if common is None
+            else {
+                fingerprint: rule
+                for fingerprint, rule in common.items()
+                if fingerprint in normalized
+            }
+        )
+    if not common or len(common) != 8:
+        raise RuleSetUnavailable("RULE_SCOPE_NOT_FOUND", "milestone.ruleScope")
+    return {
+        "milestoneType": milestone_type,
+        "rules": tuple(
+            {**rule, "rule_id": f"{scope}:{rule['rule_id']}", "release_rule_code": scope}
+            for rule in sorted(common.values(), key=lambda rule: int(rule["priority"]))
+        ),
+    }

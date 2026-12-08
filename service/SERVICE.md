@@ -109,3 +109,13 @@ Chạy sync_contracts --check, mypy app, ruff check/format app tests, pytest; l�
 TEST_DATABASE_URL dùng PostgreSQL 17 riêng cho test, mỗi ca tạo/xoá schema UUID. Không đặt biến vẫn
 chạy được bằng memory. DATAPACK_DIR chỉ đọc dữ liệu ngoài; thiếu thì golden SKIP, không commit dữ liệu.
 Đã duyệt cập nhật đúng các kỳ vọng cũ về persisted/ID/hash xung đột; không xoá test hoặc sửa engine.
+
+## Loại mốc do quản trị tạo
+
+Contract giữ mã `type` của danh mục mốc và đóng gói `ruleScope = <ruleSetId>:<type>` (`service/src/contracts/package.ts`, `withEvaluationTerms` trong chassis). Loại mốc mới có thể chưa có trong scope của release đã ký.
+
+`app/domain/evaluation.py` chuyển cả loại mốc vào resolver. `app/domain/rule_sets.py` chỉ tạo scope tạm khi loại đó không có ở bất kỳ scope nào của đúng release và ruleScope đúng dạng contract gửi. Lấy giao của mọi scope sau khi bỏ tiền tố ID/phạm vi, giữ nguyên toàn bộ điều kiện, công thức, ưu tiên và cờ active; phải có đúng 8 luật chung. Với bốn release chuẩn, đó là B10..B80: tranh chấp, từ chối, sai thẩm quyền, thiếu chứng từ, thiếu duyệt, phạt trễ, đủ điều kiện và ELSE giữ lại. Đổi ID sang phạm vi mốc mới để engine tra đúng; không ghi scope hay sửa release, sha256, dữ kiện đã ký.
+
+Loại đã biết nhưng ruleScope sai vẫn trả 422; mốc mới gửi scope không khớp hoặc không tìm được đúng 8 luật chung cũng trả 422 RULE_SCOPE_NOT_FOUND. Hash release được kiểm trước fallback. FileRuleSetStore và DatabaseRuleSetStore dùng chung quy tắc. Không sửa engine hoặc luật/golden Data Pack.
+
+Đã tái hiện 4 ca HTTP 422 trước sửa. `test_evaluations.py` kiểm mốc mới trên bốn release, scope sai và pin hai hash của facts viết tay trước sửa; `test_custom_scope.py` kiểm cả hai store, giữ nguyên scope/hash cũ và không đoán khi luật không đồng nhất.
