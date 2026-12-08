@@ -1,5 +1,11 @@
 # Changelog — decision
 
+## 2026-12-08
+
+- Evaluate administrator-defined milestone types with the eight rules shared by every scope of their pinned release, only when the type is unknown and the supplied scope matches the contract package convention.
+- Preserve existing type/scope validation, release hashes, original rules and golden engine results; reject ambiguous common rules.
+
+
 ## Phase 2.13 — Execution internal evaluations
 
 - Thêm route nội bộ nhận facts và notification.members, xác thực bằng EXECUTION_DECISION_KEY qua x-execution-key.

@@ -464,3 +464,57 @@ def test_long_leading_zero_money_remains_a_valid_integer_without_parser_overflow
     data = response.json()["data"]
     assert data["amounts"]["plannedVnd"] == data["amounts"]["payableVnd"] == "500"
     assert data["reproducibility"]["factsSha256"] == hashlib.sha256(canonical(facts)).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "rule_set", ["R_GOODS_STD", "R_SERVICE_STD", "R_SOFTWARE_STD", "R_MAINTENANCE_STD"]
+)
+def test_custom_milestone_uses_eight_common_rules(api, facts, rule_set):
+    facts["ruleSet"]["id"] = rule_set
+    facts["milestone"]["type"] = "CUSTOM_HANDOVER"
+    facts["milestone"]["ruleScope"] = f"{rule_set}:CUSTOM_HANDOVER"
+    result = api[1](facts)
+    assert result.status_code == 200, result.text
+    data = result.json()["data"]
+    assert data["decision"] == "RELEASE"
+    assert len(data["trace"]["rules"]) == 8
+    assert data["ruleId"].startswith(f"{rule_set}:CUSTOM_HANDOVER:")
+    assert (
+        data["reproducibility"]["ruleSet"]["sha256"]
+        == FileRuleSetStore()
+        .resolve(
+            rule_set,
+            "1.0.0",
+            next(
+                iter(
+                    next(row for row in FileRuleSetStore().seed_rows() if row["id"] == rule_set)[
+                        "scopes"
+                    ]
+                )
+            ),
+        )
+        .sha256
+    )
+
+
+def test_existing_handwritten_result_and_both_hashes_are_unchanged(facts):
+    from app.domain.evaluation import evaluate_bundle
+    from app.domain.facts import EvaluationRequest
+
+    data = evaluate_bundle(EvaluationRequest.model_validate(facts), FileRuleSetStore())
+    assert data["decision"] == "RELEASE"
+    assert data["amounts"]["payableVnd"] == "500"
+    assert (
+        data["reproducibility"]["factsSha256"]
+        == "f3da4e0f88097d8dcb5e86b144ad4a2450b70c7334fe419ba5710f726ad1acea"
+    )
+    assert (
+        data["reproducibility"]["decisionSha256"]
+        == "c3057c0c654f4108a816fede430960a883c45ed7c90775b5833c90a1217579bd"
+    )
+
+
+@pytest.mark.parametrize("scope", ["R_GOODS_STD:OTHER", "R_GOODS_STD:DELIVERY"])
+def test_unknown_type_cannot_reuse_another_scope(api, facts, scope):
+    facts["milestone"].update(type="CUSTOM_HANDOVER", ruleScope=scope)
+    assert api[1](facts).status_code == 422

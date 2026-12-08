@@ -175,7 +175,11 @@ def evaluate_bundle(body: EvaluationRequest, store: RuleSetStore) -> dict:
     validate_facts(body, maximum)
     try:
         scope = store.resolve(
-            body.ruleSet.id, body.ruleSet.version, body.milestone.ruleScope, body.ruleSet.sha256
+            body.ruleSet.id,
+            body.ruleSet.version,
+            body.milestone.ruleScope,
+            body.ruleSet.sha256,
+            body.milestone.type,
         )
     except RuleSetUnavailable as exc:
         raise Problem(422, exc.code, [{"field": exc.field, "code": "INVALID_VALUE"}]) from exc
