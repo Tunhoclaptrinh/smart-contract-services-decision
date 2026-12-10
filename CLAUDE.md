@@ -8,14 +8,12 @@ Python (FastAPI). Cursor, Codex đọc `AGENTS.md`, tệp đó trỏ về đây.
 
 ```
 <thư mục làm việc>/
-├── codecash/            MÃ CŨ, chỉ đọc (engine cũ ở ../codecash/apps/engine)
 ├── btl-backend/         repo cha: tài liệu chung ở ../btl-backend/docs
 ├── btl-backend-decision/  repo này
 └── …
 ```
 
-Không có `../codecash` hay `../btl-backend` thì dừng, nhắc người dùng clone đúng tên thư mục.
-**Không sửa, không commit trong `../codecash`.**
+Không có `../btl-backend` thì dừng, nhắc người dùng clone đúng tên thư mục.
 
 ## 2. Đọc gì trước
 
@@ -25,14 +23,13 @@ Không có `../codecash` hay `../btl-backend` thì dừng, nhắc người dùng
 | Thẻ service: dữ liệu, endpoint, sơ đồ | `service/SERVICE.md`, `service/openapi.yaml` |
 | Quy tắc nghiệp vụ, API, saga | `../btl-backend/docs/PHAN_TICH_THIET_KE.md` (BR-B01…B07, §6, §7, §8) |
 | Vì sao decision là service riêng, engine thay được | `../btl-backend/docs/LUAN_CU_KIEN_TRUC.md` §2.1b |
-| Nghiệp vụ gốc: engine 9 bước, luật, tính tiền | `../codecash/docs/NGHIEP_VU.md` §5–7 |
-| Mã cũ giữ, sửa gì | `../btl-backend/docs/TAN_DUNG_CODECASH.md` §4.4 |
+| Nghiệp vụ: engine 9 bước, luật, tính tiền | `../btl-backend/docs/PHAN_TICH_THIET_KE.md`, `service/SERVICE.md` |
 
 ## 3. Được sửa ở đâu
 
 | Được sửa (`feat/…` → `main`) | Cần nhóm trưởng duyệt |
 | --- | --- |
-| `engine/` (engine chuyển từ mã cũ), `app/routers/`, `app/domain/`, `migrations/`, `tests/`, `service/**`, `README.md`, `pyproject.toml` (thêm thư viện) | `app/auth.py`, `app/errors.py`, `app/main.py` (khung chung), `.github/**`, `Dockerfile`, `contracts/permissions.json` (chỉ đồng bộ bằng `scripts/sync_contracts.py`) |
+| `engine/` (bộ chấm luật), `app/routers/`, `app/domain/`, `migrations/`, `tests/`, `service/**`, `README.md`, `pyproject.toml` (thêm thư viện) | `app/auth.py`, `app/errors.py`, `app/main.py` (khung chung), `.github/**`, `Dockerfile`, `contracts/permissions.json` (chỉ đồng bộ bằng `scripts/sync_contracts.py`) |
 
 Khung chung (`auth.py`, `errors.py`, `main.py`) làm giống chassis Node: token RS256 qua JWKS, lỗi RFC 9457
 problem+json, phong bì `{ success, data, requestId }`, `x-request-id`, `/api/v1/health` có kiểm

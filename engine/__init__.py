@@ -1,4 +1,4 @@
-"""CodeCash decision engine: the Case 4 specification evaluator, driven by a policy pack.
+"""Decision engine: the Case 4 specification evaluator, driven by a policy pack.
 
 Public API (re-exported here): Data Pack loading (``Pack``, ``read``), the policy pack (``Policy``,
 ``load_policy``), the expression compiler, ``evaluate`` / ``evaluate_all`` (the orchestration of the stages

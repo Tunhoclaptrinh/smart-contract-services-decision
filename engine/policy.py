@@ -26,7 +26,7 @@ ENGINE_DIR = Path(__file__).resolve().parent
 DEFAULT_DATA = None
 DEFAULT_POLICY = ENGINE_DIR / "policy" / "case4_btc.json"
 CATALOG = ENGINE_DIR / "rule_language.json"
-FORMAT = "CODECASH_POLICY_V1"
+FORMAT = "SCW_POLICY_V1"
 CATEGORIES = ("EVIDENCE", "APPROVAL", "REJECTION", "DISPUTE_OPEN", "DISPUTE_RESOLVE")
 ROUNDINGS = {"ROUND_HALF_UP": ROUND_HALF_UP, "ROUND_HALF_EVEN": ROUND_HALF_EVEN}
 # Facts the engine stages compute; a catalog variable bound to a fact must name one of these.
