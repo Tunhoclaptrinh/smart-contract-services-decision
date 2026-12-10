@@ -209,7 +209,7 @@ paths:
                     decision, reasonCode, ruleId, milestoneStatus, evidence, counts, trace and the
                     million amounts are the engine's real output for MS0020. `evaluationId`,
                     `evaluatedAt` and `requestId` are illustrative. `policy` and `engine` are the
-                    current CodeCash values (profile BTC_SUBMISSION, pending LEAD). VND amounts are
+                    current values (profile BTC_SUBMISSION, pending LEAD). VND amounts are
                     exact here because the Data Pack amounts have two decimals in million.
                   value:
                     success: true
@@ -887,7 +887,7 @@ components:
       type: string
       enum: [FIRST_MATCH, STRUCTURE_FALLBACK, ANOMALY_FALLBACK, PAYMENT_GUARD_FALLBACK,
              RULE_ERROR_FALLBACK, AMOUNT_GUARD_FALLBACK]
-      description: How the applied rule was chosen (NGHIEP_VU.md §14.12; `codecash_engine/rules.py`).
+      description: How the applied rule was chosen (`engine/rules.py`).
 
     RuleOutcome:
       type: string
